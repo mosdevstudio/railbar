@@ -1,0 +1,32 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run tests
+        run: swift test
+
+      - name: Build Universal .app and .dmg
+        run: ./scripts/bundle.sh --dmg
+
+      - name: Generate SHA-256 checksum
+        run: cd dist && shasum -a 256 Railbar.dmg > Railbar.dmg.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Railbar.dmg
+            dist/Railbar.dmg.sha256
+          generate_release_notes: true
