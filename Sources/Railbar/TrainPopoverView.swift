@@ -307,28 +307,31 @@ private struct ConnectedContent: View {
             detailTabsSection
                 .staggeredEntrance(appeared, index: 4)
 
-            switch detailTab {
-            case .stops:
-                if !snapshot.stops.isEmpty {
-                    stopsSection
+            ScrollView(.vertical, showsIndicators: false) {
+                Group {
+                    switch detailTab {
+                    case .stops:
+                        if !snapshot.stops.isEmpty {
+                            stopsSection
+                        }
+                    case .connections:
+                        connectionsSection
+                    case .stats:
+                        statsSection
+                    }
                 }
-            case .connections:
-                connectionsSection
-                    .transition(.opacity)
-            case .stats:
-                statsSection
-                    .transition(.opacity)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .id(detailTab)
+                .transition(.opacity)
             }
+            .frame(height: 184, alignment: .top)
+            .animation(.easeOut(duration: 0.16), value: detailTab)
         }
         .padding(16)
         .animation(Theme.snappy, value: hasDistinctPersonalLeg)
         .animation(Theme.snappy, value: showDossierFallback)
-        .animation(Theme.snappy, value: detailTab)
         .animation(Theme.snappy, value: visualMode)
         .onChange(of: showDossierFallback) { _, _ in
-            tracker.layoutPulse += 1
-        }
-        .onChange(of: detailTab) { _, _ in
             tracker.layoutPulse += 1
         }
     }
@@ -417,7 +420,7 @@ private struct ConnectedContent: View {
 
     private var train3DSection: some View {
         VStack(spacing: 7) {
-            ZStack(alignment: .topTrailing) {
+            ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Theme.surface)
 
@@ -445,40 +448,6 @@ private struct ConnectedContent: View {
                     )
                     .transition(.opacity)
                 }
-
-                // Discreet 3D / Map pill toggle
-                HStack(spacing: 2) {
-                    ForEach(VisualMode.allCases) { mode in
-                        let selected = (visualMode == mode)
-                        Button {
-                            withAnimation(Theme.snappy) {
-                                visualMode = mode
-                            }
-                        } label: {
-                            Text(mode.title)
-                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                                .tracking(0.5)
-                                .foregroundStyle(selected ? .white : Theme.dim)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(selected ? accent.opacity(0.9) : Color.clear)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Theme.bg.opacity(0.82))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Theme.border, lineWidth: 1)
-                )
-                .padding(6)
             }
             .frame(height: 118)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -495,6 +464,37 @@ private struct ConnectedContent: View {
                     .animation(Theme.snappy, value: seatSummaryLabel)
 
                 Spacer()
+
+                HStack(spacing: 2) {
+                    ForEach(VisualMode.allCases) { mode in
+                        let selected = (visualMode == mode)
+                        TactileRippleButton(cornerRadius: 5, rippleColor: .white) {
+                            withAnimation(Theme.snappy) {
+                                visualMode = mode
+                            }
+                        } label: {
+                            Text(mode.title)
+                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                .tracking(0.5)
+                                .foregroundStyle(selected ? .white : Theme.dim)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(selected ? accent.opacity(0.9) : Color.clear)
+                                )
+                        }
+                    }
+                }
+                .padding(2)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.white.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
+                )
 
                 if tracker.calendarSeat == nil {
                     if tracker.calendarAccess == .denied {
@@ -1075,13 +1075,15 @@ private struct ConnectedContent: View {
                 let isPassed = snapshot.nextStopIndex.map { index < $0 } ?? false
                 let isLast = index == snapshot.stops.count - 1
                 let isPersonalDest = personalDestIndex == index
-                let isAfterPersonalDest = personalDestIndex.map { index > $0 } ?? false
+                let isAfterPersonalDest = (scope == .personal) && (personalDestIndex.map { index > $0 } ?? false)
 
                 TactileRippleButton(cornerRadius: 6, rippleColor: accent) {
                     if index > 0 {
                         withAnimation(Theme.snappy) {
-                            if isPersonalDest {
-                                tracker.personalDestinationCode = nil
+                            if isLast {
+                                scope = .global
+                            } else if isPersonalDest && scope == .personal {
+                                scope = .global
                             } else {
                                 tracker.personalDestinationCode = stop.code
                                 scope = .personal

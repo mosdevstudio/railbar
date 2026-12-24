@@ -67,6 +67,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private static let activeMenuBarIcon: NSImage = makeMenuBarIcon(filled: true)
+    private static let idleMenuBarIcon: NSImage = makeMenuBarIcon(filled: false)
+
+    /// Custom monochrome template icon matching Railbar's high-speed train silhouette.
+    private static func makeMenuBarIcon(filled: Bool) -> NSImage {
+        let size = NSSize(width: 21, height: 15)
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+
+            let railY: CGFloat = 2.0
+            let left: CGFloat = 1.5
+            let bottom: CGFloat = 4.4
+            let top: CGFloat = 12.6
+            let noseX: CGFloat = 19.5
+
+            // Sleek rail line underneath
+            let railPath = CGPath(
+                roundedRect: CGRect(x: 1.0, y: railY, width: 18.8, height: 1.25),
+                cornerWidth: 0.62,
+                cornerHeight: 0.62,
+                transform: nil
+            )
+            ctx.setFillColor(NSColor.black.cgColor)
+            ctx.addPath(railPath)
+            ctx.fillPath()
+
+            // Aerodynamic high-speed train nose silhouette
+            let trainPath = CGMutablePath()
+            trainPath.move(to: CGPoint(x: left, y: bottom))
+            trainPath.addLine(to: CGPoint(x: left, y: top))
+            trainPath.addLine(to: CGPoint(x: 11.4, y: top))
+            trainPath.addCurve(
+                to: CGPoint(x: noseX, y: bottom + 1.4),
+                control1: CGPoint(x: 15.2, y: top),
+                control2: CGPoint(x: 19.1, y: bottom + 4.3)
+            )
+            trainPath.addQuadCurve(
+                to: CGPoint(x: noseX - 1.4, y: bottom),
+                control: CGPoint(x: noseX + 0.1, y: bottom)
+            )
+            trainPath.closeSubpath()
+
+            if filled {
+                // Even-odd fill with panoramic cockpit + window band cutout
+                let combined = CGMutablePath()
+                combined.addPath(trainPath)
+
+                let windowPath = CGMutablePath()
+                windowPath.move(to: CGPoint(x: left + 1.4, y: top - 1.6))
+                windowPath.addLine(to: CGPoint(x: 11.8, y: top - 1.6))
+                windowPath.addQuadCurve(
+                    to: CGPoint(x: 16.0, y: bottom + 2.8),
+                    control: CGPoint(x: 14.4, y: top - 1.8)
+                )
+                windowPath.addLine(to: CGPoint(x: left + 1.4, y: bottom + 2.8))
+                windowPath.closeSubpath()
+                combined.addPath(windowPath)
+
+                ctx.addPath(combined)
+                ctx.fillPath(using: .evenOdd)
+            } else {
+                ctx.addPath(trainPath)
+                ctx.setStrokeColor(NSColor.black.cgColor)
+                ctx.setLineWidth(1.35)
+                ctx.setLineJoin(.round)
+                ctx.strokePath()
+            }
+
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Railbar"
+        return image
+    }
+
     private func updateStatusButton() {
         guard let item = statusItem, let button = item.button else { return }
         let visible = tracker.shouldShowMenuBarItem
@@ -75,10 +152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hidePanel()
         }
         let text = tracker.menuBarText
-        let symbolName = (text == nil) ? "tram" : "tram.fill"
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-        button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "Railbar")?
-            .withSymbolConfiguration(config)
+        button.image = (text == nil) ? Self.idleMenuBarIcon : Self.activeMenuBarIcon
         button.title = text.map { " \($0)" } ?? ""
     }
 

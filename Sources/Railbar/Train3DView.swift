@@ -243,17 +243,19 @@ struct Train3DView: NSViewRepresentable {
         trainNode.addChildNode(marker)
         coordinator.markerNode = marker
 
-        let barBeacon = buildServiceBeacon(
-            color: NSColor(calibratedRed: 0.92, green: 0.25, blue: 0.48, alpha: 1), // Carmillon bar marker
-            radius: 0.065
+        let barBeacon = buildServiceBadge(
+            symbolName: "cup.and.saucer.fill",
+            label: "BAR",
+            color: NSColor(calibratedRed: 0.92, green: 0.25, blue: 0.48, alpha: 1)
         )
         barBeacon.isHidden = true
         trainNode.addChildNode(barBeacon)
         coordinator.barMarkerNode = barBeacon
 
-        let trolleyBeacon = buildServiceBeacon(
-            color: NSColor(calibratedRed: 0.20, green: 0.82, blue: 0.48, alpha: 1), // Emerald live trolley marker
-            radius: 0.072
+        let trolleyBeacon = buildServiceBadge(
+            symbolName: "cart.fill",
+            label: L10n.isFrench ? "CHARIOT" : "TROLLEY",
+            color: NSColor(calibratedRed: 0.16, green: 0.78, blue: 0.45, alpha: 1)
         )
         trolleyBeacon.isHidden = true
         trainNode.addChildNode(trolleyBeacon)
@@ -590,32 +592,87 @@ struct Train3DView: NSViewRepresentable {
         return group
     }
 
-    private static func buildServiceBeacon(color: NSColor, radius: CGFloat) -> SCNNode {
+    private static func buildServiceBadge(symbolName: String, label: String, color: NSColor) -> SCNNode {
         let group = SCNNode()
 
-        // Glowing orb + subtle ring for bar car / live food trolley
-        let orb = SCNNode(geometry: SCNSphere(radius: radius))
+        // Thin stem pointing cleanly to the coach roof
+        let stem = SCNNode(geometry: SCNCylinder(radius: 0.012, height: 0.18))
+        let stemMat = SCNMaterial()
+        stemMat.lightingModel = .constant
+        stemMat.diffuse.contents = color.withAlphaComponent(0.75)
+        stem.geometry?.firstMaterial = stemMat
+        stem.position = SCNVector3(0, -0.02, 0)
+        group.addChildNode(stem)
+
+        // Crisp high-DPI pill badge (icon + label) that always faces the camera
+        let badgeImage = renderBadgeImage(symbolName: symbolName, label: label, color: color)
+        let aspect = badgeImage.size.width / max(badgeImage.size.height, 1)
+        let planeHeight: CGFloat = 0.26
+        let plane = SCNPlane(width: planeHeight * aspect, height: planeHeight)
         let mat = SCNMaterial()
-        mat.lightingModel = .blinn
-        mat.diffuse.contents = color
-        mat.emission.contents = color.withAlphaComponent(0.65)
-        orb.geometry?.firstMaterial = mat
-        group.addChildNode(orb)
+        mat.lightingModel = .constant
+        mat.diffuse.contents = badgeImage
+        mat.isDoubleSided = true
+        mat.writesToDepthBuffer = false
+        plane.firstMaterial = mat
 
-        let ring = SCNNode(geometry: SCNTorus(ringRadius: radius * 1.45, pipeRadius: 0.012))
-        let ringMat = SCNMaterial()
-        ringMat.lightingModel = .constant
-        ringMat.diffuse.contents = color.withAlphaComponent(0.55)
-        ring.geometry?.firstMaterial = ringMat
-        group.addChildNode(ring)
+        let badgeNode = SCNNode(geometry: plane)
+        badgeNode.position = SCNVector3(0, 0.20, 0)
+        let billboard = SCNBillboardConstraint()
+        billboard.freeAxes = .all
+        badgeNode.constraints = [billboard]
+        group.addChildNode(badgeNode)
 
-        let pulseUp = SCNAction.scale(to: 1.15, duration: 1.0)
-        pulseUp.timingMode = .easeInEaseOut
-        let pulseDown = SCNAction.scale(to: 0.92, duration: 1.0)
-        pulseDown.timingMode = .easeInEaseOut
-        ring.runAction(.repeatForever(.sequence([pulseUp, pulseDown])))
+        let up = SCNAction.moveBy(x: 0, y: 0.04, z: 0, duration: 1.1)
+        up.timingMode = .easeInEaseOut
+        badgeNode.runAction(.repeatForever(.sequence([up, up.reversed()])))
 
         return group
+    }
+
+    private static func renderBadgeImage(symbolName: String, label: String, color: NSColor) -> NSImage {
+        let font = NSFont.systemFont(ofSize: 22, weight: .bold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white
+        ]
+        let textSize = (label as NSString).size(withAttributes: attrs)
+        let iconSize: CGFloat = 22
+        let padX: CGFloat = 18
+        let gap: CGFloat = 8
+        let width = ceil(padX * 2 + iconSize + gap + textSize.width)
+        let height: CGFloat = 44
+
+        let image = NSImage(size: NSSize(width: width, height: height))
+        image.lockFocus()
+
+        let rect = NSRect(x: 1, y: 1, width: width - 2, height: height - 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: height / 2, yRadius: height / 2)
+        color.withAlphaComponent(0.92).setFill()
+        path.fill()
+
+        NSColor.white.withAlphaComponent(0.35).setStroke()
+        path.lineWidth = 2
+        path.stroke()
+
+        let symConfig = NSImage.SymbolConfiguration(pointSize: 20, weight: .bold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
+        if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: label)?
+            .withSymbolConfiguration(symConfig) {
+            let symRect = NSRect(x: padX, y: (height - iconSize) / 2, width: iconSize, height: iconSize)
+            sym.draw(in: symRect)
+        }
+
+        let textRect = NSRect(
+            x: padX + iconSize + gap,
+            y: (height - textSize.height) / 2 - 1,
+            width: textSize.width,
+            height: textSize.height
+        )
+        (label as NSString).draw(in: textRect, withAttributes: attrs)
+
+        image.unlockFocus()
+        return image
     }
 
     // MARK: - Calibrated Materials (No HDR Clipping)

@@ -74,6 +74,8 @@ final class TrainTracker {
     private var loadedGraphForTrain: String?
     private var lastAuxFetchAt: Date?
     private var lastTrainboardStation: String?
+    private let demoKind: SNCFPortalKind?
+    private var demoTick: Int = 0
 
     var effectiveCoachNumber: Int? {
         calendarSeat?.coachNumber ?? dossierTicket?.coachNumber
@@ -104,10 +106,22 @@ final class TrainTracker {
     }
 
     init(autoStart: Bool = true) {
+        self.demoKind = Self.parseDemoArgument()
         if autoStart {
             startPolling()
-            Task { await checkForUpdates(force: false) }
+            if demoKind == nil {
+                Task { await checkForUpdates(force: false) }
+            }
         }
+    }
+
+    private static func parseDemoArgument() -> SNCFPortalKind? {
+        for arg in ProcessInfo.processInfo.arguments.dropFirst() {
+            if arg == "--demo" || arg == "--demo=tgv" { return .tgv }
+            if arg == "--demo=intercites" { return .intercites }
+            if arg == "--demo=ouigo" { return .ouigo }
+        }
+        return nil
     }
 
     var currentAppVersion: String {
@@ -128,7 +142,8 @@ final class TrainTracker {
                 guard let self else { return }
                 await self.refreshNow()
                 let interval: Duration = switch self.state {
-                case .connected(let s): s.isLiveTelemetry ? .seconds(5) : .seconds(30)
+                case .connected(let s):
+                    self.demoKind != nil ? .seconds(2) : (s.isLiveTelemetry ? .seconds(5) : .seconds(30))
                 case .searching: .seconds(10)
                 case .offline: .seconds(60)
                 }
@@ -138,6 +153,10 @@ final class TrainTracker {
     }
 
     func refreshNow() async {
+        if let demoKind {
+            applyDemoSnapshot(kind: demoKind)
+            return
+        }
         do {
             var snapshot = try await client.fetchSnapshot()
             if let trainNum = Self.extractTrainNumber(from: snapshot.trainLabel),
@@ -344,6 +363,123 @@ final class TrainTracker {
             destinationLabel: metrics.destinationLabel,
             remainingSeconds: metrics.remainingTime
         )
+    }
+
+    // MARK: - CLI Demo Mode (--demo / --demo=intercites / --demo=ouigo)
+
+    private func applyDemoSnapshot(kind: SNCFPortalKind) {
+        demoTick += 1
+        let now = Date()
+        let cal = Calendar.current
+        func t(_ minutesOffset: Int) -> Date {
+            cal.date(byAdding: .minute, value: minutesOffset, to: now)!
+        }
+
+        let isIntercites = (kind == .intercites)
+        let baseSpeed = isIntercites ? 156 : 296
+        let liveSpeed = baseSpeed + Int((sin(Double(demoTick) * 0.45) * 6).rounded())
+
+        let stops: [TrainStop]
+        let trainNumber: String
+        let originCode: String
+        let destCode: String
+        let route: [RouteCoordinate]
+
+        if isIntercites {
+            trainNumber = "4665"
+            originCode = "FRBOJ"
+            destCode = "FRXYT"
+            stops = [
+                TrainStop(code: "FRBOJ", label: "Bordeaux Saint-Jean", theoricDate: t(-52), realDate: t(-52),
+                          latitude: 44.8258, longitude: -0.5567,
+                          progress: StopProgress(progressPercentage: 100, traveledDistance: 118_000, remainingDistance: 0)),
+                TrainStop(code: "FRAGF", label: "Agen", theoricDate: t(18), realDate: t(23), isDelayed: true, delayMinutes: 5,
+                          latitude: 44.2079, longitude: 0.6208,
+                          progress: StopProgress(progressPercentage: 62, traveledDistance: 0, remainingDistance: 46_000)),
+                TrainStop(code: "FRXYT", label: "Toulouse Matabiau", theoricDate: t(89), realDate: t(94), isDelayed: true, delayMinutes: 5,
+                          latitude: 43.6111, longitude: 1.4536,
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 68_000)),
+                TrainStop(code: "FRMSC", label: "Marseille Saint-Charles", theoricDate: t(285), realDate: t(290), isDelayed: true, delayMinutes: 5,
+                          latitude: 43.3027, longitude: 5.3806,
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 404_000))
+            ]
+            route = stops.compactMap { s in
+                guard let lat = s.latitude, let lon = s.longitude else { return nil }
+                return RouteCoordinate(latitude: lat, longitude: lon)
+            }
+        } else {
+            trainNumber = kind == .ouigo ? "7812" : "6115"
+            originCode = "FRPLY"
+            destCode = "FRAVG"
+            stops = [
+                TrainStop(code: "FRPLY", label: "Paris Gare de Lyon", theoricDate: t(-78), realDate: t(-78),
+                          latitude: 48.8448, longitude: 2.3735,
+                          progress: StopProgress(progressPercentage: 100, traveledDistance: 427_000, remainingDistance: 0)),
+                TrainStop(code: "FRLPD", label: "Lyon Part-Dieu", theoricDate: t(38), realDate: t(38),
+                          latitude: 45.7606, longitude: 4.8594,
+                          progress: StopProgress(progressPercentage: 67, traveledDistance: 0, remainingDistance: 142_000)),
+                TrainStop(code: "FRAVG", label: "Avignon TGV", theoricDate: t(102), realDate: t(102),
+                          latitude: 43.9219, longitude: 4.7861,
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 218_000)),
+                TrainStop(code: "FRMSC", label: "Marseille Saint-Charles", theoricDate: t(138), realDate: t(138),
+                          latitude: 43.3027, longitude: 5.3806,
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 96_000))
+            ]
+            route = stops.compactMap { s in
+                guard let lat = s.latitude, let lon = s.longitude else { return nil }
+                return RouteCoordinate(latitude: lat, longitude: lon)
+            }
+        }
+
+        let details = TrainDetailsResponse(number: trainNumber, carrier: kind.rawValue, stops: stops)
+        let gps = TrainGPSResponse(
+            success: true, fix: 3, timestamp: FlexibleDouble(now.timeIntervalSince1970),
+            latitude: FlexibleDouble(isIntercites ? 44.35 : 46.78),
+            longitude: FlexibleDouble(isIntercites ? 0.25 : 4.85),
+            altitude: FlexibleDouble(isIntercites ? 48 : 214),
+            speed: FlexibleDouble(Double(liveSpeed) / 3.6),
+            heading: FlexibleDouble(160)
+        )
+        let conn = ConnectionStatusResponse(
+            active: true, grant: true, travelClass: isIntercites ? "2" : "1",
+            statusCode: 200, statusDescription: nil, grantedBandwidth: nil, remainingData: nil, consumedData: nil
+        )
+        let stats = ConnectionStatisticsResponse(quality: isIntercites ? 3 : 5, devices: isIntercites ? 29 : 84)
+        let snap = TrainSnapshot.build(gps: gps, details: details, connection: conn, statistics: stats, portalKind: kind, now: now)
+
+        state = .connected(snap)
+        calendarAccess = .authorized
+        calendarSeat = CalendarSeatInfo(
+            coachNumber: 2,
+            seatNumber: isIntercites ? "44" : "62",
+            travelClass: isIntercites ? "2" : "1",
+            originCode: originCode,
+            destinationCode: destCode,
+            eventTitle: nil
+        )
+        if personalOriginCode == nil { personalOriginCode = originCode }
+        if personalDestinationCode == nil { personalDestinationCode = destCode }
+        routePoints = route
+        coverage = isIntercites
+            ? CoverageSummary(upcomingLevels: [4, 4, 3, 1, 1, 3, 4, 5, 4, 4, 3, 4], nextWeakZoneMinutes: 6)
+            : CoverageSummary(upcomingLevels: [5, 5, 4, 5, 5, 4, 4, 5, 5, 4, 5, 5], nextWeakZoneMinutes: nil)
+        onboardServices = OnboardServicesInfo(
+            bar: isIntercites ? nil : BarAttendanceInfo(level: .low, waitingMinutes: 2, coachNumber: 4),
+            trolley: isIntercites ? FoodTrolleyInfo(coachNumber: ((demoTick / 3) % 6) + 1, direction: "forward") : nil,
+            weather: DestinationWeather(temperatureC: isIntercites ? 14 : 17, symbolName: isIntercites ? "cloud.sun.fill" : "sun.max.fill"),
+            nearbyPOI: NearbyPOI(name: isIntercites ? "Canal de Garonne" : "Vallée du Rhône", category: "landscape")
+        )
+        destinationConnections = isIntercites
+            ? [
+                StationDeparture(id: "d1", trainLabel: "TER 87102", destination: "Albi-Ville", scheduledTime: "18:52", delayMinutes: 0, platform: "B"),
+                StationDeparture(id: "d2", trainLabel: "TER 87214", destination: "Carcassonne", scheduledTime: "19:08", delayMinutes: 5, platform: "4"),
+                StationDeparture(id: "d3", trainLabel: "TGV 8516", destination: "Paris Montparnasse", scheduledTime: "19:21", delayMinutes: 0, platform: "1")
+            ]
+            : [
+                StationDeparture(id: "d1", trainLabel: "TER 88012", destination: "Avignon Centre", scheduledTime: "17:04", delayMinutes: 0, platform: "A"),
+                StationDeparture(id: "d2", trainLabel: "TGV 6192", destination: "Montpellier Sud", scheduledTime: "17:18", delayMinutes: 0, platform: "3")
+            ]
+        tripStats.record(snapshot: snap)
     }
 }
 

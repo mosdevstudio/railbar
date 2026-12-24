@@ -467,6 +467,39 @@ struct TripStats: Sendable, Equatable {
 
 // MARK: - Onboard Services (Bar Attendance, Food Trolley, Destination Weather, Nearby POI)
 
+private func firstInt(in dict: [String: Any], keys: [String], extractDigits: Bool = false) -> Int? {
+    for key in keys {
+        if let num = dict[key] as? NSNumber {
+            return num.intValue
+        }
+        if extractDigits, let str = dict[key] as? String {
+            let digits = str.filter(\.isNumber)
+            if let value = Int(digits) {
+                return value
+            }
+        }
+    }
+    return nil
+}
+
+private func firstDouble(in dict: [String: Any], keys: [String]) -> Double? {
+    for key in keys {
+        if let num = dict[key] as? NSNumber {
+            return num.doubleValue
+        }
+    }
+    return nil
+}
+
+private func firstString(in dict: [String: Any], keys: [String]) -> String? {
+    for key in keys {
+        if let str = dict[key] as? String {
+            return str
+        }
+    }
+    return nil
+}
+
 enum BarCrowdLevel: Int, Sendable, Equatable {
     case low = 1
     case moderate = 2
@@ -483,29 +516,22 @@ struct BarAttendanceInfo: Sendable, Equatable {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let dict = (root["data"] as? [String: Any]) ?? root
 
-        if let isOpen = dict["open"] as? Bool ?? dict["isOpen"] as? Bool, !isOpen {
+        if let isOpen = (dict["open"] as? Bool) ?? (dict["isOpen"] as? Bool), !isOpen {
             return BarAttendanceInfo(level: .closed, waitingMinutes: nil, coachNumber: nil)
         }
 
-        let wait = (dict["waitingTime"] as? NSNumber)?.intValue
-            ?? (dict["waitMinutes"] as? NSNumber)?.intValue
-            ?? (dict["queueTime"] as? NSNumber)?.intValue
-
-        let coach = (dict["coach"] as? NSNumber)?.intValue
-            ?? (dict["coachNumber"] as? NSNumber)?.intValue
-            ?? (dict["coach"] as? String).flatMap { Int($0.filter(\.isNumber)) }
+        let wait = firstInt(in: dict, keys: ["waitingTime", "waitMinutes", "queueTime"])
+        let coach = firstInt(in: dict, keys: ["coach", "coachNumber"], extractDigits: true)
 
         let level: BarCrowdLevel
-        if let rawLevel = (dict["attendance"] as? NSNumber)?.intValue
-            ?? (dict["level"] as? NSNumber)?.intValue
-            ?? (dict["crowdLevel"] as? NSNumber)?.intValue {
+        if let rawLevel = firstInt(in: dict, keys: ["attendance", "level", "crowdLevel"]) {
             switch rawLevel {
             case ...0: level = .closed
             case 1: level = .low
             case 2: level = .moderate
             default: level = .high
             }
-        } else if let str = (dict["attendance"] as? String ?? dict["status"] as? String ?? dict["level"] as? String)?.lowercased() {
+        } else if let str = firstString(in: dict, keys: ["attendance", "status", "level"])?.lowercased() {
             if str.contains("clos") || str.contains("ferm") { level = .closed }
             else if str.contains("high") || str.contains("fort") || str.contains("busy") { level = .high }
             else if str.contains("med") || str.contains("mod") { level = .moderate }
@@ -528,13 +554,7 @@ struct FoodTrolleyInfo: Sendable, Equatable {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let dict = (root["data"] as? [String: Any]) ?? root
 
-        let coach = (dict["coach"] as? NSNumber)?.intValue
-            ?? (dict["coachNumber"] as? NSNumber)?.intValue
-            ?? (dict["car"] as? NSNumber)?.intValue
-            ?? (dict["position"] as? NSNumber)?.intValue
-            ?? (dict["coach"] as? String ?? dict["coachNumber"] as? String ?? dict["position"] as? String)
-                .flatMap { Int($0.filter(\.isNumber)) }
-
+        let coach = firstInt(in: dict, keys: ["coach", "coachNumber", "car", "position"], extractDigits: true)
         guard let coach, coach > 0 else { return nil }
         let dir = dict["direction"] as? String
         return FoodTrolleyInfo(coachNumber: coach, direction: dir)
@@ -551,16 +571,10 @@ struct DestinationWeather: Sendable, Equatable {
             ?? (root["data"] as? [String: Any])
             ?? root
 
-        let tempNum = (dict["temperature"] as? NSNumber)?.doubleValue
-            ?? (dict["temp"] as? NSNumber)?.doubleValue
-            ?? (dict["tempC"] as? NSNumber)?.doubleValue
+        let tempNum = firstDouble(in: dict, keys: ["temperature", "temp", "tempC"])
         guard let tempNum, tempNum > -60 && tempNum < 60 else { return nil }
 
-        let cond = ((dict["condition"] as? String)
-            ?? (dict["weather"] as? String)
-            ?? (dict["icon"] as? String)
-            ?? (dict["description"] as? String)
-            ?? "").lowercased()
+        let cond = (firstString(in: dict, keys: ["condition", "weather", "icon", "description"]) ?? "").lowercased()
 
         let symbol: String
         if cond.contains("storm") || cond.contains("orag") || cond.contains("thunder") {
@@ -571,10 +585,10 @@ struct DestinationWeather: Sendable, Equatable {
             symbol = "cloud.rain.fill"
         } else if cond.contains("fog") || cond.contains("brouil") || cond.contains("mist") {
             symbol = "cloud.fog.fill"
-        } else if cond.contains("cloud") || cond.contains("nuag") || cond.contains("overcast") {
-            symbol = "cloud.fill"
         } else if cond.contains("partly") || cond.contains("éclairc") {
             symbol = "cloud.sun.fill"
+        } else if cond.contains("cloud") || cond.contains("nuag") || cond.contains("overcast") {
+            symbol = "cloud.fill"
         } else {
             symbol = "sun.max.fill"
         }
@@ -593,21 +607,26 @@ struct NearbyPOI: Sendable, Equatable {
         if let arr = root as? [[String: Any]] {
             first = arr.first
         } else if let dict = root as? [String: Any] {
-            first = (dict["pois"] as? [[String: Any]])?.first
-                ?? (dict["items"] as? [[String: Any]])?.first
-                ?? (dict["data"] as? [[String: Any]])?.first
-                ?? dict
+            var found: [String: Any]?
+            for key in ["pois", "items", "data"] {
+                if let list = dict[key] as? [[String: Any]], let head = list.first {
+                    found = head
+                    break
+                }
+            }
+            first = found ?? dict
         } else {
             first = nil
         }
 
         guard let item = first,
-              let name = (item["name"] as? String ?? item["title"] as? String ?? item["label"] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines),
-              !name.isEmpty else {
+              let rawName = firstString(in: item, keys: ["name", "title", "label"]) else {
             return nil
         }
-        let cat = (item["category"] as? String ?? item["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+
+        let cat = firstString(in: item, keys: ["category", "type"])?.trimmingCharacters(in: .whitespacesAndNewlines)
         return NearbyPOI(name: name, category: cat)
     }
 }
