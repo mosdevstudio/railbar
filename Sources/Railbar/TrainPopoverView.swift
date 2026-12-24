@@ -1,5 +1,35 @@
 import SwiftUI
 
+private enum VisualMode: String, CaseIterable, Identifiable {
+    case model3D
+    case map
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .model3D: return L10n.view3D
+        case .map: return L10n.viewMap
+        }
+    }
+}
+
+private enum DetailTab: String, CaseIterable, Identifiable {
+    case stops
+    case connections
+    case stats
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .stops: return L10n.tabStops
+        case .connections: return L10n.tabConnections
+        case .stats: return L10n.tabStats
+        }
+    }
+}
+
 private enum JourneyScope: String, CaseIterable, Identifiable {
     case personal
     case global
@@ -205,10 +235,13 @@ private struct ConnectedContent: View {
     let appeared: Bool
 
     @State private var scope: JourneyScope = .personal
+    @State private var visualMode: VisualMode = .model3D
+    @State private var detailTab: DetailTab = .stops
     @State private var showDossierFallback: Bool = false
     @State private var dossierReference: String = ""
     @State private var dossierLastName: String = ""
     @Namespace private var scopeNamespace
+    @Namespace private var tabNamespace
 
     private var accent: Color { Theme.accent(for: snapshot.portalKind) }
 
@@ -243,6 +276,11 @@ private struct ConnectedContent: View {
             train3DSection
                 .staggeredEntrance(appeared, index: 1)
 
+            if let coverage = tracker.coverage, snapshot.isLiveTelemetry {
+                coverageRadarSection(coverage)
+                    .staggeredEntrance(appeared, index: 2)
+            }
+
             if showDossierFallback && !tracker.hasCalendarOrDossierTicket {
                 dossierFallbackSection
                     .transition(.asymmetric(
@@ -252,21 +290,38 @@ private struct ConnectedContent: View {
             }
 
             progressAndOdometerSection
-                .staggeredEntrance(appeared, index: 2)
+                .staggeredEntrance(appeared, index: 3)
 
-            if !snapshot.stops.isEmpty {
-                Rectangle()
-                    .fill(Theme.border)
-                    .frame(height: 1)
-                    .staggeredEntrance(appeared, index: 3)
+            Rectangle()
+                .fill(Theme.border)
+                .frame(height: 1)
+                .staggeredEntrance(appeared, index: 4)
 
-                stopsSection
+            detailTabsSection
+                .staggeredEntrance(appeared, index: 4)
+
+            switch detailTab {
+            case .stops:
+                if !snapshot.stops.isEmpty {
+                    stopsSection
+                }
+            case .connections:
+                connectionsSection
+                    .transition(.opacity)
+            case .stats:
+                statsSection
+                    .transition(.opacity)
             }
         }
         .padding(16)
         .animation(Theme.snappy, value: hasDistinctPersonalLeg)
         .animation(Theme.snappy, value: showDossierFallback)
+        .animation(Theme.snappy, value: detailTab)
+        .animation(Theme.snappy, value: visualMode)
         .onChange(of: showDossierFallback) { _, _ in
+            tracker.layoutPulse += 1
+        }
+        .onChange(of: detailTab) { _, _ in
             tracker.layoutPulse += 1
         }
     }
@@ -351,20 +406,65 @@ private struct ConnectedContent: View {
         .animation(Theme.snappy, value: delay)
     }
 
-    // MARK: - 3D Consist Panel
+    // MARK: - 3D Consist / Live Rail Map Panel
 
     private var train3DSection: some View {
         VStack(spacing: 7) {
-            ZStack {
+            ZStack(alignment: .topTrailing) {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Theme.surface)
 
-                Train3DView(
-                    portalKind: snapshot.portalKind,
-                    speedKmh: snapshot.speedKmh,
-                    coachNumber: tracker.effectiveCoachNumber,
-                    seatNumber: tracker.effectiveSeatNumber
+                if visualMode == .model3D {
+                    Train3DView(
+                        portalKind: snapshot.portalKind,
+                        speedKmh: snapshot.speedKmh,
+                        coachNumber: tracker.effectiveCoachNumber,
+                        seatNumber: tracker.effectiveSeatNumber
+                    )
+                    .transition(.opacity)
+                } else {
+                    TrainMapView(
+                        snapshot: snapshot,
+                        routePoints: tracker.routePoints,
+                        personalDestinationCode: tracker.personalDestinationCode,
+                        accent: accent
+                    )
+                    .transition(.opacity)
+                }
+
+                // Discreet 3D / Map pill toggle
+                HStack(spacing: 2) {
+                    ForEach(VisualMode.allCases) { mode in
+                        let selected = (visualMode == mode)
+                        Button {
+                            withAnimation(Theme.snappy) {
+                                visualMode = mode
+                            }
+                        } label: {
+                            Text(mode.title)
+                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                .tracking(0.5)
+                                .foregroundStyle(selected ? .white : Theme.dim)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .fill(selected ? accent.opacity(0.9) : Color.clear)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(2)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Theme.bg.opacity(0.82))
                 )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
+                )
+                .padding(6)
             }
             .frame(height: 118)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -607,7 +707,7 @@ private struct ConnectedContent: View {
             }
 
             VStack(spacing: 6) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(metrics.originLabel)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Theme.dim)
@@ -617,6 +717,16 @@ private struct ConnectedContent: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Theme.fg)
                         .lineLimit(1)
+                    if let weather = tracker.onboardServices.weather {
+                        HStack(spacing: 3) {
+                            Image(systemName: weather.symbolName)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(Theme.dim)
+                            Text("\(weather.temperatureC)°")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Theme.dim)
+                        }
+                    }
                 }
 
                 GeometryReader { geo in
@@ -671,6 +781,275 @@ private struct ConnectedContent: View {
                 .tracking(0.7)
                 .foregroundStyle(Theme.dim)
         }
+    }
+
+    // MARK: - Wi-Fi Coverage Radar
+
+    private func coverageRadarSection(_ coverage: CoverageSummary) -> some View {
+        let isWarning = coverage.nextWeakZoneMinutes != nil
+        let statusText: String = {
+            guard let mins = coverage.nextWeakZoneMinutes else { return L10n.wifiStable }
+            return mins == 0 ? L10n.weakZoneNow : L10n.weakZoneIn(mins)
+        }()
+
+        return HStack(spacing: 8) {
+            Image(systemName: isWarning ? "wifi.exclamationmark" : "wifi")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(isWarning ? Theme.warnYellow : Theme.okGreen)
+
+            Text(statusText)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(isWarning ? Theme.warnYellow : Theme.dim)
+                .lineLimit(1)
+
+            Spacer()
+
+            HStack(spacing: 2) {
+                ForEach(Array(coverage.upcomingLevels.enumerated()), id: \.offset) { _, level in
+                    let barColor: Color = switch level {
+                    case 0...1: Theme.warnYellow
+                    case 2...3: accent
+                    default: Theme.okGreen
+                    }
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(barColor.opacity(level == 0 ? 0.35 : 0.85))
+                        .frame(width: 3, height: CGFloat(max(3, level * 2 + 2)))
+                }
+            }
+            .frame(height: 12, alignment: .bottom)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isWarning ? Theme.warnYellow.opacity(0.28) : Theme.border, lineWidth: 1)
+        )
+    }
+
+    // MARK: - Detail Tabs (Stops / Connections / Stats)
+
+    private var detailTabsSection: some View {
+        HStack(spacing: 4) {
+            ForEach(DetailTab.allCases) { tab in
+                let selected = (detailTab == tab)
+                TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
+                    withAnimation(Theme.snappy) {
+                        detailTab = tab
+                    }
+                } label: {
+                    Text(tab.title.uppercased())
+                        .font(.system(size: 9, weight: .semibold))
+                        .tracking(0.6)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.white.opacity(0.11))
+                                    .matchedGeometryEffect(id: "detailTabPill", in: tabNamespace)
+                            }
+                        }
+                        .foregroundStyle(selected ? Theme.fg : Theme.dim)
+                }
+            }
+        }
+    }
+
+    // MARK: - Destination Connections (Trainboard)
+
+    private var connectionsSection: some View {
+        let destName = activeMetrics.destinationLabel
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.connectionsAt(destName).uppercased())
+                .font(.system(size: 8.5, weight: .semibold))
+                .tracking(0.7)
+                .foregroundStyle(Theme.dim)
+
+            if tracker.destinationConnections.isEmpty {
+                Text(L10n.noConnections)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.dim)
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(tracker.destinationConnections) { dep in
+                    HStack(spacing: 8) {
+                        Text(dep.scheduledTime)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Theme.fg)
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(dep.destination)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.fg)
+                                .lineLimit(1)
+                            Text(dep.trainLabel)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(Theme.dim)
+                        }
+
+                        Spacer()
+
+                        if dep.delayMinutes > 0 {
+                            Text("+\(dep.delayMinutes)'")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(Theme.warnYellow)
+                        }
+
+                        if let plat = dep.platform {
+                            Text(L10n.platform(plat))
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(accent)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    // MARK: - Trip Stats & Onboard Services (Vmax / Avg / Altitude / Wi-Fi / Bar / Trolley / POI)
+
+    private var statsSection: some View {
+        let stats = tracker.tripStats
+        let services = tracker.onboardServices
+
+        return VStack(spacing: 8) {
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                spacing: 8
+            ) {
+                statCard(
+                    value: stats.maxSpeedKmh > 0 ? "\(stats.maxSpeedKmh) km/h" : "—",
+                    label: L10n.statMaxSpeed
+                )
+                statCard(
+                    value: stats.averageSpeedKmh > 0 ? "\(stats.averageSpeedKmh) km/h" : "—",
+                    label: L10n.statAvgSpeed
+                )
+                statCard(
+                    value: stats.altitudeMeters.map { "\($0) m" } ?? "—",
+                    label: L10n.statAltitude
+                )
+                statCard(
+                    value: stats.connectedDevices.map { "\($0)" } ?? "—",
+                    label: L10n.statDevices
+                )
+            }
+
+            if services.hasAnyServiceCard {
+                VStack(spacing: 6) {
+                    if let bar = services.bar {
+                        onboardServiceRow(
+                            icon: "cup.and.saucer.fill",
+                            title: L10n.barCar,
+                            detail: barDetail(bar),
+                            tint: barTint(bar.level)
+                        )
+                    }
+
+                    if let trolley = services.trolley {
+                        onboardServiceRow(
+                            icon: "cart.fill",
+                            title: L10n.foodTrolley,
+                            detail: L10n.inCoach(trolley.coachNumber),
+                            tint: accent
+                        )
+                    }
+
+                    if let poi = services.nearbyPOI {
+                        onboardServiceRow(
+                            icon: "mappin.and.ellipse",
+                            title: L10n.nearbyLabel,
+                            detail: poi.name,
+                            tint: Theme.dim
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func barDetail(_ bar: BarAttendanceInfo) -> String {
+        let base: String = switch bar.level {
+        case .closed: L10n.barClosed
+        case .low: L10n.barCalm
+        case .moderate: L10n.barModerate
+        case .high: L10n.barBusy
+        }
+        if let wait = bar.waitingMinutes, wait > 0, bar.level != .closed {
+            return "\(base) · ~\(wait) min"
+        }
+        return base
+    }
+
+    private func barTint(_ level: BarCrowdLevel) -> Color {
+        switch level {
+        case .closed: return Theme.dim
+        case .low: return Theme.okGreen
+        case .moderate: return Theme.warnYellow
+        case .high: return Theme.longDistance
+        }
+    }
+
+    private func onboardServiceRow(icon: String, title: String, detail: String, tint: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 14)
+
+            Text(title)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Theme.dim)
+
+            Spacer()
+
+            Text(detail)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Theme.fg)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
+        )
+    }
+
+    private func statCard(value: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(value)
+                .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(Theme.fg)
+            Text(label)
+                .font(.system(size: 8.5, weight: .medium))
+                .tracking(0.6)
+                .foregroundStyle(Theme.dim)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
+        )
     }
 
     // MARK: - Stops Timeline (each stop staggers by 14 ms)
@@ -922,6 +1301,28 @@ private struct FooterBar: View {
                         } else {
                             Text(style.title)
                         }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    tracker.arrivalAlertEnabled.toggle()
+                } label: {
+                    if tracker.arrivalAlertEnabled {
+                        Label(L10n.arrivalAlertMenu, systemImage: "checkmark")
+                    } else {
+                        Text(L10n.arrivalAlertMenu)
+                    }
+                }
+
+                Button {
+                    tracker.launchAtLoginEnabled.toggle()
+                } label: {
+                    if tracker.launchAtLoginEnabled {
+                        Label(L10n.launchAtLoginMenu, systemImage: "checkmark")
+                    } else {
+                        Text(L10n.launchAtLoginMenu)
                     }
                 }
             } label: {

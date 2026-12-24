@@ -41,14 +41,37 @@ final class TrainTracker {
     var dossierError: String?
     var personalOriginCode: String?
     var personalDestinationCode: String?
+    var routePoints: [RouteCoordinate] = []
+    var coverage: CoverageSummary?
+    var destinationConnections: [StationDeparture] = []
+    var onboardServices = OnboardServicesInfo()
+    var tripStats = TripStats()
+    var arrivalAlertEnabled: Bool = UserDefaults.standard.object(forKey: "arrivalAlertEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(arrivalAlertEnabled, forKey: "arrivalAlertEnabled")
+            if arrivalAlertEnabled {
+                notifier.requestPermissionIfNeeded()
+            }
+        }
+    }
+    var launchAtLoginEnabled: Bool = LaunchAtLogin.isEnabled {
+        didSet {
+            _ = LaunchAtLogin.setEnabled(launchAtLoginEnabled)
+            launchAtLoginEnabled = LaunchAtLogin.isEnabled
+        }
+    }
     var isPopoverPresented: Bool = false
     var layoutPulse: Int = 0
 
     private let client = SNCFPortalClient()
     private let calendarReader = CalendarTicketReader()
     private let realtimeFeed = SNCFRealtimeFeed()
+    private let notifier = ArrivalNotifier()
     private var pollingTask: Task<Void, Never>?
     private var hasSyncedCalendarForTrain: String?
+    private var loadedGraphForTrain: String?
+    private var lastAuxFetchAt: Date?
+    private var lastTrainboardStation: String?
 
     var effectiveCoachNumber: Int? {
         calendarSeat?.coachNumber ?? dossierTicket?.coachNumber
@@ -109,10 +132,18 @@ final class TrainTracker {
                 snapshot = snapshot.applyingRealtimeDelay(rt.delayMinutes)
             }
             state = .connected(snapshot)
+            tripStats.record(snapshot: snapshot)
+
             if hasSyncedCalendarForTrain != snapshot.trainLabel {
                 hasSyncedCalendarForTrain = snapshot.trainLabel
+                tripStats = TripStats()
+                tripStats.record(snapshot: snapshot)
+                notifier.reset()
                 await syncCalendarSeat(for: snapshot)
             }
+
+            await refreshAuxiliaryDataIfNeeded(for: snapshot)
+            checkArrivalAlert(for: snapshot)
         } catch {
             // Hybrid fallback: check Apple Calendar for an active train + live SNCF GTFS-RT delay
             let (access, activeTrain) = await calendarReader.findActiveTrainWithoutWiFi()
@@ -126,9 +157,9 @@ final class TrainTracker {
                    let rt = await realtimeFeed.fetchDelay(forTrainNumber: num) {
                     delayMin = rt.delayMinutes
                 }
-                state = .connected(
-                    TrainSnapshot.fromCalendar(activeTrain, realtimeDelayMinutes: delayMin)
-                )
+                let offlineSnap = TrainSnapshot.fromCalendar(activeTrain, realtimeDelayMinutes: delayMin)
+                state = .connected(offlineSnap)
+                checkArrivalAlert(for: offlineSnap)
             } else {
                 let reason: OfflineReason = switch access {
                 case .unknown: .noWifiAndCalendarNotAuthorized
@@ -146,12 +177,17 @@ final class TrainTracker {
             trainLabel: "",
             speedKmh: 0,
             altitudeMeters: nil,
+            latitude: nil,
+            longitude: nil,
+            heading: nil,
             stops: [],
             nextStopIndex: nil,
             progressFraction: 0,
             remainingDistanceKm: nil,
             delayMinutes: 0,
             wifiActive: false,
+            wifiQuality: nil,
+            connectedDevices: nil,
             connectionClass: nil,
             isLiveTelemetry: false,
             updatedAt: Date()
@@ -242,6 +278,58 @@ final class TrainTracker {
             .last
             .map(String.init)
             .flatMap { $0.allSatisfy(\.isNumber) && !$0.isEmpty ? $0 : nil }
+    }
+
+    private func refreshAuxiliaryDataIfNeeded(for snapshot: TrainSnapshot) async {
+        guard snapshot.isLiveTelemetry else { return }
+
+        // 1. Load route polyline once per train
+        if loadedGraphForTrain != snapshot.trainLabel {
+            loadedGraphForTrain = snapshot.trainLabel
+            routePoints = await client.fetchRouteGraph(portal: snapshot.portalKind)
+        }
+
+        // 2. Refresh Wi-Fi coverage & destination departures every 60 seconds (or when destination changes)
+        let targetStationCode = personalDestinationCode ?? snapshot.destination?.code
+        let needsAux = lastAuxFetchAt.map { Date().timeIntervalSince($0) >= 60 } ?? true
+        let stationChanged = targetStationCode != lastTrainboardStation
+
+        if needsAux || stationChanged {
+            lastAuxFetchAt = Date()
+            lastTrainboardStation = targetStationCode
+
+            async let cov = client.fetchCoverage(
+                portal: snapshot.portalKind,
+                fallbackQuality: snapshot.wifiQuality
+            )
+            async let board: [StationDeparture] = {
+                guard let code = targetStationCode else { return [] }
+                return await client.fetchTrainboard(portal: snapshot.portalKind, stationCode: code)
+            }()
+            async let services = client.fetchOnboardServices(
+                portal: snapshot.portalKind,
+                destinationCode: targetStationCode
+            )
+
+            let (fetchedCov, fetchedBoard, fetchedServices) = await (cov, board, services)
+            coverage = fetchedCov
+            destinationConnections = fetchedBoard
+            onboardServices = fetchedServices
+        }
+    }
+
+    private func checkArrivalAlert(for snapshot: TrainSnapshot) {
+        let metrics = snapshot.personalMetrics(
+            originCode: personalOriginCode,
+            destinationCode: personalDestinationCode
+        ) ?? snapshot.globalMetrics
+
+        notifier.checkAndNotify(
+            enabled: arrivalAlertEnabled,
+            trainLabel: snapshot.trainLabel,
+            destinationLabel: metrics.destinationLabel,
+            remainingSeconds: metrics.remainingTime
+        )
     }
 }
 

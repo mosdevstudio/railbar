@@ -126,6 +126,8 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
     let isDelayed: Bool
     let delayMinutes: Int
     let isRemoved: Bool
+    let latitude: Double?
+    let longitude: Double?
     let progress: StopProgress?
 
     private enum CodingKeys: String, CodingKey {
@@ -137,9 +139,15 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
         case isDelayed
         case delay
         case isRemoved
+        case coordinates
         case progress
         case arrival
         case departure
+    }
+
+    private struct Coordinates: Decodable {
+        let latitude: FlexibleDouble?
+        let longitude: FlexibleDouble?
     }
 
     private struct TimeSlot: Decodable {
@@ -156,6 +164,8 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
         isDelayed: Bool = false,
         delayMinutes: Int = 0,
         isRemoved: Bool = false,
+        latitude: Double? = nil,
+        longitude: Double? = nil,
         progress: StopProgress? = nil
     ) {
         self.id = "\(code)-\(label)"
@@ -166,6 +176,8 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
         self.isDelayed = isDelayed
         self.delayMinutes = delayMinutes
         self.isRemoved = isRemoved
+        self.latitude = latitude
+        self.longitude = longitude
         self.progress = progress
     }
 
@@ -206,6 +218,9 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
 
         self.isDelayed = (try c.decodeIfPresent(Bool.self, forKey: .isDelayed)) ?? (self.delayMinutes > 0)
         self.isRemoved = (try c.decodeIfPresent(Bool.self, forKey: .isRemoved)) ?? false
+        let coords = try c.decodeIfPresent(Coordinates.self, forKey: .coordinates)
+        self.latitude = coords?.latitude?.value
+        self.longitude = coords?.longitude?.value
         self.progress = try c.decodeIfPresent(StopProgress.self, forKey: .progress)
     }
 
@@ -227,6 +242,385 @@ struct StopProgress: Codable, Sendable, Equatable {
     let progressPercentage: Double?
     let traveledDistance: Double? // meters
     let remainingDistance: Double? // meters
+}
+
+struct ConnectionStatisticsResponse: Codable, Sendable, Equatable {
+    let quality: Int?
+    let devices: Int?
+}
+
+// MARK: - Route Graph, Wi-Fi Coverage, Connections & Trip Stats
+
+struct RouteCoordinate: Sendable, Equatable {
+    let latitude: Double
+    let longitude: Double
+}
+
+enum TrainGraphParser {
+    /// Parses GeoJSON LineString / Feature / FeatureCollection from `/router/api/train/graph`.
+    static func parse(from data: Data) -> [RouteCoordinate] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        var coords: [RouteCoordinate] = []
+        extractCoordinates(from: root, into: &coords)
+        // Downsample to <= 180 points for smooth 60fps canvas rendering
+        guard coords.count > 180 else { return coords }
+        let strideStep = max(1, coords.count / 160)
+        var sampled: [RouteCoordinate] = []
+        for idx in stride(from: 0, to: coords.count, by: strideStep) {
+            sampled.append(coords[idx])
+        }
+        if let last = coords.last, sampled.last != last {
+            sampled.append(last)
+        }
+        return sampled
+    }
+
+    private static func extractCoordinates(from obj: Any, into result: inout [RouteCoordinate]) {
+        if let dict = obj as? [String: Any] {
+            if let rawCoords = dict["coordinates"] {
+                extractCoordinates(from: rawCoords, into: &result)
+            }
+            if let geom = dict["geometry"] {
+                extractCoordinates(from: geom, into: &result)
+            }
+            if let features = dict["features"] as? [Any] {
+                for f in features { extractCoordinates(from: f, into: &result) }
+            }
+            if let points = dict["points"] as? [Any] {
+                for p in points { extractCoordinates(from: p, into: &result) }
+            }
+            if let lat = (dict["latitude"] as? NSNumber)?.doubleValue ?? (dict["lat"] as? NSNumber)?.doubleValue,
+               let lon = (dict["longitude"] as? NSNumber)?.doubleValue ?? (dict["lon"] as? NSNumber)?.doubleValue {
+                result.append(RouteCoordinate(latitude: lat, longitude: lon))
+            }
+        } else if let arr = obj as? [Any] {
+            if arr.count >= 2,
+               let a = (arr[0] as? NSNumber)?.doubleValue,
+               let b = (arr[1] as? NSNumber)?.doubleValue,
+               !(arr[0] is [Any]) {
+                // GeoJSON uses [longitude, latitude]
+                result.append(RouteCoordinate(latitude: b, longitude: a))
+            } else {
+                for item in arr { extractCoordinates(from: item, into: &result) }
+            }
+        }
+    }
+}
+
+struct CoverageSummary: Sendable, Equatable {
+    /// Upcoming signal levels normalized 0...5 (left = now, right = ahead).
+    let upcomingLevels: [Int]
+    /// Estimated minutes until next weak/dead zone (quality <= 1), nil if signal looks clear.
+    let nextWeakZoneMinutes: Int?
+
+    static func parse(from data: Data, fallbackQuality: Int? = nil) -> CoverageSummary? {
+        var levels: [Int] = []
+        if let obj = try? JSONSerialization.jsonObject(with: data) {
+            extractLevels(from: obj, into: &levels)
+        }
+        if levels.isEmpty {
+            guard let q = fallbackQuality else { return nil }
+            return CoverageSummary(upcomingLevels: [min(max(q, 0), 5)], nextWeakZoneMinutes: q <= 1 ? 0 : nil)
+        }
+
+        // Sample up to 16 upcoming bars
+        let slice = Array(levels.prefix(32))
+        let step = max(1, slice.count / 16)
+        var bars: [Int] = []
+        for idx in stride(from: 0, to: slice.count, by: step) {
+            bars.append(min(max(slice[idx], 0), 5))
+            if bars.count == 16 { break }
+        }
+
+        // Each coverage point typically represents ~1-2 min ahead along the line
+        let weakIdx = bars.firstIndex(where: { $0 <= 1 })
+        let weakMin = weakIdx.map { $0 * 2 }
+
+        return CoverageSummary(upcomingLevels: bars, nextWeakZoneMinutes: weakMin)
+    }
+
+    private static func extractLevels(from obj: Any, into levels: inout [Int]) {
+        if let arr = obj as? [Any] {
+            for item in arr { extractLevels(from: item, into: &levels) }
+        } else if let dict = obj as? [String: Any] {
+            for key in ["quality", "level", "coverage", "signal", "value"] {
+                if let num = dict[key] as? NSNumber {
+                    levels.append(num.intValue)
+                    return
+                }
+            }
+            for key in ["data", "points", "coverage", "items", "segments"] {
+                if let sub = dict[key] { extractLevels(from: sub, into: &levels) }
+            }
+        }
+    }
+}
+
+struct StationDeparture: Sendable, Equatable, Identifiable {
+    let id: String
+    let trainLabel: String
+    let destination: String
+    let scheduledTime: String
+    let delayMinutes: Int
+    let platform: String?
+
+    static func parse(from data: Data) -> [StationDeparture] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        let items: [[String: Any]]
+        if let arr = root as? [[String: Any]] {
+            items = arr
+        } else if let dict = root as? [String: Any] {
+            items = (dict["departures"] as? [[String: Any]])
+                ?? (dict["trains"] as? [[String: Any]])
+                ?? (dict["data"] as? [[String: Any]])
+                ?? []
+        } else {
+            return []
+        }
+
+        var result: [StationDeparture] = []
+        for (idx, item) in items.prefix(6).enumerated() {
+            let dest = str(item, ["destination", "direction", "terminus", "arrivalStation"])
+                ?? (item["destination"] as? [String: Any]).flatMap { str($0, ["label", "name"]) }
+                ?? ""
+            guard !dest.isEmpty else { continue }
+
+            let carrier = str(item, ["carrier", "type", "transportMode", "mode"]) ?? "Train"
+            let num = str(item, ["number", "trainNumber", "num"]) ?? ""
+            let label = num.isEmpty ? carrier : "\(carrier) \(num)"
+
+            let rawTime = str(item, ["realDate", "realtimeDate", "departureTime", "date", "time", "theoricDate"]) ?? ""
+            let formattedTime = formatClock(rawTime)
+
+            let delay = (item["delay"] as? NSNumber)?.intValue
+                ?? (item["delayMinutes"] as? NSNumber)?.intValue
+                ?? 0
+            let platform = str(item, ["platform", "track", "voie", "quai"])
+
+            result.append(StationDeparture(
+                id: "\(idx)-\(label)-\(formattedTime)",
+                trainLabel: label,
+                destination: dest,
+                scheduledTime: formattedTime,
+                delayMinutes: max(0, delay),
+                platform: platform
+            ))
+        }
+        return result
+    }
+
+    private static func str(_ dict: [String: Any], _ keys: [String]) -> String? {
+        for key in keys {
+            if let s = dict[key] as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty {
+                return s.trimmingCharacters(in: .whitespaces)
+            }
+            if let n = dict[key] as? NSNumber {
+                return n.stringValue
+            }
+        }
+        return nil
+    }
+
+    private static func formatClock(_ raw: String) -> String {
+        if raw.count == 5, raw.contains(":") { return raw }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: raw) {
+            let f = DateFormatter()
+            f.dateFormat = "HH:mm"
+            return f.string(from: d)
+        }
+        return raw.isEmpty ? "—" : raw
+    }
+}
+
+struct TripStats: Sendable, Equatable {
+    var maxSpeedKmh: Int = 0
+    var speedSum: Int = 0
+    var sampleCount: Int = 0
+    var altitudeMeters: Int?
+    var wifiQuality: Int?
+    var connectedDevices: Int?
+
+    var averageSpeedKmh: Int {
+        guard sampleCount > 0 else { return 0 }
+        return Int((Double(speedSum) / Double(sampleCount)).rounded())
+    }
+
+    mutating func record(snapshot: TrainSnapshot) {
+        if snapshot.isLiveTelemetry && snapshot.speedKmh > 0 {
+            maxSpeedKmh = max(maxSpeedKmh, snapshot.speedKmh)
+            speedSum += snapshot.speedKmh
+            sampleCount += 1
+        }
+        if let alt = snapshot.altitudeMeters {
+            altitudeMeters = alt
+        }
+        if let q = snapshot.wifiQuality {
+            wifiQuality = q
+        }
+        if let dev = snapshot.connectedDevices {
+            connectedDevices = dev
+        }
+    }
+}
+
+// MARK: - Onboard Services (Bar Attendance, Food Trolley, Destination Weather, Nearby POI)
+
+enum BarCrowdLevel: Int, Sendable, Equatable {
+    case low = 1
+    case moderate = 2
+    case high = 3
+    case closed = 0
+}
+
+struct BarAttendanceInfo: Sendable, Equatable {
+    let level: BarCrowdLevel
+    let waitingMinutes: Int?
+    let coachNumber: Int?
+
+    static func parse(from data: Data) -> BarAttendanceInfo? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let dict = (root["data"] as? [String: Any]) ?? root
+
+        if let isOpen = dict["open"] as? Bool ?? dict["isOpen"] as? Bool, !isOpen {
+            return BarAttendanceInfo(level: .closed, waitingMinutes: nil, coachNumber: nil)
+        }
+
+        let wait = (dict["waitingTime"] as? NSNumber)?.intValue
+            ?? (dict["waitMinutes"] as? NSNumber)?.intValue
+            ?? (dict["queueTime"] as? NSNumber)?.intValue
+
+        let coach = (dict["coach"] as? NSNumber)?.intValue
+            ?? (dict["coachNumber"] as? NSNumber)?.intValue
+            ?? (dict["coach"] as? String).flatMap { Int($0.filter(\.isNumber)) }
+
+        let level: BarCrowdLevel
+        if let rawLevel = (dict["attendance"] as? NSNumber)?.intValue
+            ?? (dict["level"] as? NSNumber)?.intValue
+            ?? (dict["crowdLevel"] as? NSNumber)?.intValue {
+            switch rawLevel {
+            case ...0: level = .closed
+            case 1: level = .low
+            case 2: level = .moderate
+            default: level = .high
+            }
+        } else if let str = (dict["attendance"] as? String ?? dict["status"] as? String ?? dict["level"] as? String)?.lowercased() {
+            if str.contains("clos") || str.contains("ferm") { level = .closed }
+            else if str.contains("high") || str.contains("fort") || str.contains("busy") { level = .high }
+            else if str.contains("med") || str.contains("mod") { level = .moderate }
+            else { level = .low }
+        } else if let wait {
+            level = wait <= 3 ? .low : (wait <= 8 ? .moderate : .high)
+        } else {
+            return nil
+        }
+
+        return BarAttendanceInfo(level: level, waitingMinutes: wait, coachNumber: coach)
+    }
+}
+
+struct FoodTrolleyInfo: Sendable, Equatable {
+    let coachNumber: Int
+    let direction: String?
+
+    static func parse(from data: Data) -> FoodTrolleyInfo? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let dict = (root["data"] as? [String: Any]) ?? root
+
+        let coach = (dict["coach"] as? NSNumber)?.intValue
+            ?? (dict["coachNumber"] as? NSNumber)?.intValue
+            ?? (dict["car"] as? NSNumber)?.intValue
+            ?? (dict["position"] as? NSNumber)?.intValue
+            ?? (dict["coach"] as? String ?? dict["coachNumber"] as? String ?? dict["position"] as? String)
+                .flatMap { Int($0.filter(\.isNumber)) }
+
+        guard let coach, coach > 0 else { return nil }
+        let dir = dict["direction"] as? String
+        return FoodTrolleyInfo(coachNumber: coach, direction: dir)
+    }
+}
+
+struct DestinationWeather: Sendable, Equatable {
+    let temperatureC: Int
+    let symbolName: String
+
+    static func parse(from data: Data) -> DestinationWeather? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let dict = (root["current"] as? [String: Any])
+            ?? (root["data"] as? [String: Any])
+            ?? root
+
+        let tempNum = (dict["temperature"] as? NSNumber)?.doubleValue
+            ?? (dict["temp"] as? NSNumber)?.doubleValue
+            ?? (dict["tempC"] as? NSNumber)?.doubleValue
+        guard let tempNum, tempNum > -60 && tempNum < 60 else { return nil }
+
+        let cond = ((dict["condition"] as? String)
+            ?? (dict["weather"] as? String)
+            ?? (dict["icon"] as? String)
+            ?? (dict["description"] as? String)
+            ?? "").lowercased()
+
+        let symbol: String
+        if cond.contains("storm") || cond.contains("orag") || cond.contains("thunder") {
+            symbol = "cloud.bolt.rain.fill"
+        } else if cond.contains("snow") || cond.contains("neig") {
+            symbol = "cloud.snow.fill"
+        } else if cond.contains("rain") || cond.contains("plui") || cond.contains("shower") {
+            symbol = "cloud.rain.fill"
+        } else if cond.contains("fog") || cond.contains("brouil") || cond.contains("mist") {
+            symbol = "cloud.fog.fill"
+        } else if cond.contains("cloud") || cond.contains("nuag") || cond.contains("overcast") {
+            symbol = "cloud.fill"
+        } else if cond.contains("partly") || cond.contains("éclairc") {
+            symbol = "cloud.sun.fill"
+        } else {
+            symbol = "sun.max.fill"
+        }
+
+        return DestinationWeather(temperatureC: Int(tempNum.rounded()), symbolName: symbol)
+    }
+}
+
+struct NearbyPOI: Sendable, Equatable {
+    let name: String
+    let category: String?
+
+    static func parse(from data: Data) -> NearbyPOI? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        let first: [String: Any]?
+        if let arr = root as? [[String: Any]] {
+            first = arr.first
+        } else if let dict = root as? [String: Any] {
+            first = (dict["pois"] as? [[String: Any]])?.first
+                ?? (dict["items"] as? [[String: Any]])?.first
+                ?? (dict["data"] as? [[String: Any]])?.first
+                ?? dict
+        } else {
+            first = nil
+        }
+
+        guard let item = first,
+              let name = (item["name"] as? String ?? item["title"] as? String ?? item["label"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else {
+            return nil
+        }
+        let cat = (item["category"] as? String ?? item["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return NearbyPOI(name: name, category: cat)
+    }
+}
+
+struct OnboardServicesInfo: Sendable, Equatable {
+    var bar: BarAttendanceInfo?
+    var trolley: FoodTrolleyInfo?
+    var weather: DestinationWeather?
+    var nearbyPOI: NearbyPOI?
+
+    var hasAnyServiceCard: Bool {
+        bar != nil || trolley != nil || nearbyPOI != nil
+    }
 }
 
 // MARK: - Portal Kind
@@ -352,12 +746,17 @@ struct TrainSnapshot: Sendable, Equatable {
     let trainLabel: String
     let speedKmh: Int
     let altitudeMeters: Int?
+    let latitude: Double?
+    let longitude: Double?
+    let heading: Double?
     let stops: [TrainStop]
     let nextStopIndex: Int?
     let progressFraction: Double // 0.0 ... 1.0
     let remainingDistanceKm: Int?
     let delayMinutes: Int
     let wifiActive: Bool?
+    let wifiQuality: Int?
+    let connectedDevices: Int?
     let connectionClass: String?
     let isLiveTelemetry: Bool
     let updatedAt: Date
@@ -454,6 +853,7 @@ struct TrainSnapshot: Sendable, Equatable {
         gps: TrainGPSResponse?,
         details: TrainDetailsResponse?,
         connection: ConnectionStatusResponse?,
+        statistics: ConnectionStatisticsResponse? = nil,
         portalKind: SNCFPortalKind = .tgv,
         now: Date = Date()
     ) -> TrainSnapshot {
@@ -512,12 +912,17 @@ struct TrainSnapshot: Sendable, Equatable {
             trainLabel: trainLabel,
             speedKmh: gps?.speedKmh ?? 0,
             altitudeMeters: gps?.altitudeValue.map { Int($0.rounded()) },
+            latitude: gps?.latitude?.value,
+            longitude: gps?.longitude?.value,
+            heading: gps?.heading?.value,
             stops: stops,
             nextStopIndex: nextIdx,
             progressFraction: progressFraction,
             remainingDistanceKm: remainingDistanceKm,
             delayMinutes: delay,
             wifiActive: connection?.isOnline,
+            wifiQuality: statistics?.quality,
+            connectedDevices: statistics?.devices,
             connectionClass: connection?.travelClass,
             isLiveTelemetry: true,
             updatedAt: now
@@ -562,12 +967,17 @@ struct TrainSnapshot: Sendable, Equatable {
             trainLabel: train.trainLabel,
             speedKmh: visualCruiseSpeed,
             altitudeMeters: nil,
+            latitude: nil,
+            longitude: nil,
+            heading: nil,
             stops: [originStop, destStop],
             nextStopIndex: nextIdx,
             progressFraction: fraction,
             remainingDistanceKm: nil,
             delayMinutes: realtimeDelayMinutes,
             wifiActive: false,
+            wifiQuality: nil,
+            connectedDevices: nil,
             connectionClass: train.seatInfo?.travelClass,
             isLiveTelemetry: false,
             updatedAt: now
@@ -595,6 +1005,8 @@ struct TrainSnapshot: Sendable, Equatable {
                 isDelayed: true,
                 delayMinutes: realtimeDelayMinutes,
                 isRemoved: stop.isRemoved,
+                latitude: stop.latitude,
+                longitude: stop.longitude,
                 progress: stop.progress
             )
         }
@@ -607,12 +1019,17 @@ struct TrainSnapshot: Sendable, Equatable {
             trainLabel: trainLabel,
             speedKmh: speedKmh,
             altitudeMeters: altitudeMeters,
+            latitude: latitude,
+            longitude: longitude,
+            heading: heading,
             stops: updatedStops,
             nextStopIndex: nextStopIndex,
             progressFraction: progressFraction,
             remainingDistanceKm: remainingDistanceKm,
             delayMinutes: mergedDelay,
             wifiActive: wifiActive,
+            wifiQuality: wifiQuality,
+            connectedDevices: connectedDevices,
             connectionClass: connectionClass,
             isLiveTelemetry: isLiveTelemetry,
             updatedAt: updatedAt

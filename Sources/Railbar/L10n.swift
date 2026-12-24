@@ -15,9 +15,16 @@ enum L10n {
     static var styleSpeedAndPercent: String { tr("Vitesse & %", "Speed & %") }
     static var styleCompact: String { tr("Icône seule", "Icon only") }
 
-    // Journey scope
+    // Journey scope & visual modes
     static var scopePersonal: String { tr("Mon trajet", "My trip") }
     static var scopeGlobal: String { tr("Trajet global", "Full route") }
+    static var view3D: String { "3D" }
+    static var viewMap: String { tr("CARTE", "MAP") }
+
+    // Sub-tabs
+    static var tabStops: String { tr("Gares", "Stops") }
+    static var tabConnections: String { tr("Corresp.", "Transfer") }
+    static var tabStats: String { tr("Stats", "Stats") }
 
     // Status & header
     static var onTime: String { tr("À L'HEURE", "ON TIME") }
@@ -75,6 +82,46 @@ enum L10n {
         tr("Dossier introuvable sur le portail du train.", "Booking not found on the train portal.")
     }
 
+    // Coverage radar
+    static var wifiStable: String { tr("Réseau stable", "Signal stable") }
+    static func weakZoneIn(_ minutes: Int) -> String {
+        tr("Zone faible dans ~\(minutes) min", "Weak signal in ~\(minutes) min")
+    }
+    static var weakZoneNow: String { tr("Zone faible en cours", "Weak signal zone") }
+
+    // Connections & Stats
+    static func connectionsAt(_ station: String) -> String {
+        tr("Départs à \(station)", "Departures from \(station)")
+    }
+    static var noConnections: String {
+        tr("Aucune correspondance publiée par le portail.", "No live departures published by the portal.")
+    }
+    static func platform(_ p: String) -> String { tr("Voie \(p)", "Plat. \(p)") }
+    static var statMaxSpeed: String { tr("VITESSE MAX", "MAX SPEED") }
+    static var statAvgSpeed: String { tr("MOYENNE", "AVERAGE") }
+    static var statAltitude: String { tr("ALTITUDE", "ALTITUDE") }
+    static var statDevices: String { tr("APPAREILS WI-FI", "WI-FI DEVICES") }
+
+    // Onboard services (bar, trolley, POI)
+    static var barCar: String { tr("Voiture-bar", "Bar car") }
+    static var barCalm: String { tr("Calme", "Quiet") }
+    static var barModerate: String { tr("Modérée", "Moderate") }
+    static var barBusy: String { tr("Forte affluence", "Busy") }
+    static var barClosed: String { tr("Fermé", "Closed") }
+    static var foodTrolley: String { tr("Chariot ambulant", "Food trolley") }
+    static func inCoach(_ n: Int) -> String { tr("Voiture \(n)", "Coach \(n)") }
+    static var nearbyLabel: String { tr("À proximité", "Passing near") }
+
+    // Notifications & Launch at login
+    static var arrivalAlertMenu: String { tr("Alerte 10 min avant descente", "Alert 10 min before stop") }
+    static var launchAtLoginMenu: String { tr("Lancer au démarrage", "Launch at login") }
+    static func arrivalNotifTitle(_ station: String) -> String {
+        tr("Descente à \(station)", "Arriving at \(station)")
+    }
+    static func arrivalNotifBody(_ minutes: Int, train: String) -> String {
+        tr("Votre \(train) arrive dans \(minutes) min.", "Your \(train) arrives in \(minutes) min.")
+    }
+
     // Odometers & timeline
     static var departure: String { tr("Départ", "Departure") }
     static var arrival: String { tr("Arrivée", "Arrival") }
@@ -97,7 +144,7 @@ enum L10n {
         tr("Définir comme gare de descente", "Set as destination stop")
     }
     static var helpMenuBarDisplay: String {
-        tr("Affichage dans la barre des menus", "Menu bar display")
+        tr("Réglages Railbar", "Railbar settings")
     }
     static var helpRefresh: String { tr("Actualiser maintenant", "Refresh now") }
     static var helpQuit: String { tr("Quitter Railbar", "Quit Railbar") }

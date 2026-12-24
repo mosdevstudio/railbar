@@ -298,4 +298,109 @@ struct RailbarTests {
         #expect(info?.destinationCode == "FRXYT")
         #expect(info?.travelClass == "2")
     }
+
+    @Test("Parses GeoJSON train/graph LineString coordinates")
+    func parseTrainGraphGeoJSON() {
+        let json = """
+        {
+          "type": "Feature",
+          "geometry": {
+            "type": "LineString",
+            "coordinates": [[-0.556, 44.825], [0.620, 44.207], [1.453, 43.611]]
+          }
+        }
+        """.data(using: .utf8)!
+
+        let points = TrainGraphParser.parse(from: json)
+        #expect(points.count == 3)
+        #expect(points[0].latitude == 44.825)
+        #expect(points[0].longitude == -0.556)
+        #expect(points[2].latitude == 43.611)
+    }
+
+    @Test("Parses Wi-Fi coverage levels and detects upcoming weak zone")
+    func parseCoverageSummary() {
+        let json = """
+        [
+          {"quality": 5},
+          {"quality": 4},
+          {"quality": 3},
+          {"quality": 1},
+          {"quality": 5}
+        ]
+        """.data(using: .utf8)!
+
+        let cov = CoverageSummary.parse(from: json)
+        #expect(cov?.upcomingLevels == [5, 4, 3, 1, 5])
+        #expect(cov?.nextWeakZoneMinutes == 6)
+    }
+
+    @Test("Parses station trainboard departures and tracks trip stats")
+    func parseTrainboardAndTripStats() {
+        let json = """
+        {
+          "departures": [
+            {
+              "carrier": "TER",
+              "number": "87102",
+              "destination": "Albi-Ville",
+              "departureTime": "18:52",
+              "delay": 5,
+              "platform": "B"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let deps = StationDeparture.parse(from: json)
+        #expect(deps.count == 1)
+        #expect(deps[0].trainLabel == "TER 87102")
+        #expect(deps[0].destination == "Albi-Ville")
+        #expect(deps[0].delayMinutes == 5)
+        #expect(deps[0].platform == "B")
+
+        var stats = TripStats()
+        let s1 = TrainSnapshot(
+            portalKind: .tgv, trainLabel: "TGV 6115", speedKmh: 280, altitudeMeters: 180,
+            latitude: nil, longitude: nil, heading: nil, stops: [], nextStopIndex: nil,
+            progressFraction: 0.4, remainingDistanceKm: 200, delayMinutes: 0,
+            wifiActive: true, wifiQuality: 5, connectedDevices: 42, connectionClass: nil,
+            isLiveTelemetry: true, updatedAt: Date()
+        )
+        let s2 = TrainSnapshot(
+            portalKind: .tgv, trainLabel: "TGV 6115", speedKmh: 300, altitudeMeters: 210,
+            latitude: nil, longitude: nil, heading: nil, stops: [], nextStopIndex: nil,
+            progressFraction: 0.5, remainingDistanceKm: 180, delayMinutes: 0,
+            wifiActive: true, wifiQuality: 4, connectedDevices: 45, connectionClass: nil,
+            isLiveTelemetry: true, updatedAt: Date()
+        )
+        stats.record(snapshot: s1)
+        stats.record(snapshot: s2)
+        #expect(stats.maxSpeedKmh == 300)
+        #expect(stats.averageSpeedKmh == 290)
+        #expect(stats.altitudeMeters == 210)
+        #expect(stats.connectedDevices == 45)
+    }
+
+    @Test("Parses bar attendance, food trolley, destination weather, and nearby POI")
+    func parseOnboardServices() {
+        let barJSON = #"{"open": true, "attendance": 2, "waitingTime": 6, "coach": 4}"#.data(using: .utf8)!
+        let bar = BarAttendanceInfo.parse(from: barJSON)
+        #expect(bar?.level == .moderate)
+        #expect(bar?.waitingMinutes == 6)
+        #expect(bar?.coachNumber == 4)
+
+        let trolleyJSON = #"{"coachNumber": "3", "direction": "forward"}"#.data(using: .utf8)!
+        let trolley = FoodTrolleyInfo.parse(from: trolleyJSON)
+        #expect(trolley?.coachNumber == 3)
+
+        let weatherJSON = #"{"temperature": 14.4, "condition": "partly_cloudy"}"#.data(using: .utf8)!
+        let weather = DestinationWeather.parse(from: weatherJSON)
+        #expect(weather?.temperatureC == 14)
+        #expect(weather?.symbolName == "cloud.sun.fill")
+
+        let poiJSON = #"{"pois": [{"name": "Viaduc de Garabit", "category": "heritage"}]}"#.data(using: .utf8)!
+        let poi = NearbyPOI.parse(from: poiJSON)
+        #expect(poi?.name == "Viaduc de Garabit")
+    }
 }

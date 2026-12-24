@@ -83,6 +83,92 @@ struct SNCFPortalClient: Sendable {
         throw SNCFPortalError.invalidDossier
     }
 
+    // MARK: - Auxiliary Onboard Endpoints (Graph, Coverage, Station Trainboard)
+
+    func fetchRouteGraph(portal: SNCFPortalKind) async -> [RouteCoordinate] {
+        guard let data = await fetchRawData(portal: portal, path: "train/graph") else { return [] }
+        return TrainGraphParser.parse(from: data)
+    }
+
+    func fetchCoverage(portal: SNCFPortalKind, fallbackQuality: Int?) async -> CoverageSummary? {
+        if let data = await fetchRawData(portal: portal, path: "train/coverage"),
+           let summary = CoverageSummary.parse(from: data, fallbackQuality: fallbackQuality) {
+            return summary
+        }
+        guard let q = fallbackQuality else { return nil }
+        return CoverageSummary(upcomingLevels: [min(max(q, 0), 5)], nextWeakZoneMinutes: q <= 1 ? 0 : nil)
+    }
+
+    func fetchTrainboard(portal: SNCFPortalKind, stationCode: String) async -> [StationDeparture] {
+        let cleanCode = stationCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCode.isEmpty,
+              cleanCode.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }),
+              let data = await fetchRawData(portal: portal, path: "information/trainboard/\(cleanCode)") else {
+            return []
+        }
+        return StationDeparture.parse(from: data)
+    }
+
+    func fetchOnboardServices(portal: SNCFPortalKind, destinationCode: String?) async -> OnboardServicesInfo {
+        async let barData = fetchRawData(portal: portal, path: "bar/attendance")
+        async let trolleyData = fetchRawData(portal: portal, path: "food/trolley/position")
+        async let poiData = fetchRawData(portal: portal, path: "poi")
+        async let weatherData: Data? = {
+            guard let code = destinationCode?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !code.isEmpty,
+                  code.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else {
+                return nil
+            }
+            return await fetchRawData(portal: portal, path: "weather/\(code)")
+        }()
+
+        let (bData, tData, pData, wData) = await (barData, trolleyData, poiData, weatherData)
+
+        return OnboardServicesInfo(
+            bar: bData.flatMap { BarAttendanceInfo.parse(from: $0) },
+            trolley: tData.flatMap { FoodTrolleyInfo.parse(from: $0) },
+            weather: wData.flatMap { DestinationWeather.parse(from: $0) },
+            nearbyPOI: pData.flatMap { NearbyPOI.parse(from: $0) }
+        )
+    }
+
+    private func fetchRawData(portal: SNCFPortalKind, path: String) async -> Data? {
+        if let url = URL(string: "https://\(portal.host)/router/api/\(path)") {
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            if let (data, response) = try? await session.data(for: request),
+               let http = response as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode),
+               !data.isEmpty,
+               data.count <= 2_097_152 {
+                return data
+            }
+        }
+
+        if let wifiDNS = Self.wifiDHCPServerIP(),
+           let localIP = Self.resolveViaLocalDNS(host: portal.host, dnsServer: wifiDNS),
+           Self.isPrivateIPv4(localIP) {
+            return await Task.detached(priority: .utility) {
+                Self.runCommand(
+                    "/usr/bin/curl",
+                    arguments: [
+                        "-sk",
+                        "-m", "3",
+                        "--max-filesize", "2097152",
+                        "--proto", "=https",
+                        "--interface", "en0",
+                        "--resolve", "\(portal.host):443:\(localIP)",
+                        "--",
+                        "https://\(portal.host)/router/api/\(path)"
+                    ]
+                )
+            }.value
+        }
+
+        return nil
+    }
+
     private func postDirect(portal: SNCFPortalKind, path: String, body: Data) async -> Data? {
         guard let url = URL(string: "https://\(portal.host)/router/api/\(path)") else { return nil }
         var request = URLRequest(url: url)
@@ -135,11 +221,12 @@ struct SNCFPortalClient: Sendable {
         async let gpsResult = fetchOptionalDirect(TrainGPSResponse.self, baseURL: baseURL, path: "train/gps")
         async let detailsResult = fetchOptionalDirect(TrainDetailsResponse.self, baseURL: baseURL, path: "train/details")
         async let connResult = fetchOptionalDirect(ConnectionStatusResponse.self, baseURL: baseURL, path: "connection/status")
+        async let statsResult = fetchOptionalDirect(ConnectionStatisticsResponse.self, baseURL: baseURL, path: "connection/statistics")
 
-        let (gps, details, conn) = await (gpsResult, detailsResult, connResult)
+        let (gps, details, conn, stats) = await (gpsResult, detailsResult, connResult, statsResult)
         guard gps != nil || details != nil else { return nil }
 
-        return TrainSnapshot.build(gps: gps, details: details, connection: conn, portalKind: portal)
+        return TrainSnapshot.build(gps: gps, details: details, connection: conn, statistics: stats, portalKind: portal)
     }
 
     private func fetchOptionalDirect<T: Decodable>(_ type: T.Type, baseURL: URL, path: String) async -> T? {
@@ -165,11 +252,12 @@ struct SNCFPortalClient: Sendable {
         async let gpsResult = fetchOptionalCurl(TrainGPSResponse.self, host: portal.host, ip: ip, path: "train/gps")
         async let detailsResult = fetchOptionalCurl(TrainDetailsResponse.self, host: portal.host, ip: ip, path: "train/details")
         async let connResult = fetchOptionalCurl(ConnectionStatusResponse.self, host: portal.host, ip: ip, path: "connection/status")
+        async let statsResult = fetchOptionalCurl(ConnectionStatisticsResponse.self, host: portal.host, ip: ip, path: "connection/statistics")
 
-        let (gps, details, conn) = await (gpsResult, detailsResult, connResult)
+        let (gps, details, conn, stats) = await (gpsResult, detailsResult, connResult, statsResult)
         guard gps != nil || details != nil else { return nil }
 
-        return TrainSnapshot.build(gps: gps, details: details, connection: conn, portalKind: portal)
+        return TrainSnapshot.build(gps: gps, details: details, connection: conn, statistics: stats, portalKind: portal)
     }
 
     private func fetchOptionalCurl<T: Decodable & Sendable>(
