@@ -14,11 +14,19 @@ enum ConnectionState: Equatable {
 }
 
 enum MenuBarDisplayStyle: String, CaseIterable, Identifiable {
-    case speedAndETA = "Vitesse & durée"
-    case speedAndPercent = "Vitesse & %"
-    case compact = "Icône seule"
+    case speedAndETA
+    case speedAndPercent
+    case compact
 
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .speedAndETA: return L10n.styleSpeedAndETA
+        case .speedAndPercent: return L10n.styleSpeedAndPercent
+        case .compact: return L10n.styleCompact
+        }
+    }
 }
 
 @MainActor
@@ -170,7 +178,7 @@ final class TrainTracker {
             layoutPulse += 1
             return info
         } catch {
-            dossierError = "Dossier introuvable sur le portail du train."
+            dossierError = L10n.dossierNotFound
             return nil
         }
     }

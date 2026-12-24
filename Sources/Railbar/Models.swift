@@ -385,8 +385,8 @@ struct TrainSnapshot: Sendable, Equatable {
 
     var globalMetrics: JourneyMetrics {
         JourneyMetrics(
-            originLabel: origin?.label ?? "Départ",
-            destinationLabel: destination?.label ?? "Arrivée",
+            originLabel: origin?.label ?? L10n.departure,
+            destinationLabel: destination?.label ?? L10n.arrival,
             progressFraction: progressFraction,
             remainingTime: remainingTimeToDestination,
             remainingDistanceKm: remainingDistanceKm,

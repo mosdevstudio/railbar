@@ -222,7 +222,7 @@ enum CalendarTicketParser {
                 }
             }
         }
-        return ("Départ", "Arrivée")
+        return (L10n.departure, L10n.arrival)
     }
 
     private static func firstIntMatch(in text: String, patterns: [String]) -> Int? {

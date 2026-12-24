@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <strong>English</strong> · <a href="README.fr.md">Français</a>
+</p>
+
+<p align="center">
   <img src="docs/preview-tgv.png" width="320" alt="Railbar — TGV INOUI" />
   &nbsp;&nbsp;
   <img src="docs/preview-intercites.png" width="320" alt="Railbar — Intercités" />

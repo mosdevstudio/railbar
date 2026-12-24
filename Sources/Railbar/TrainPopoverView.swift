@@ -1,10 +1,17 @@
 import SwiftUI
 
 private enum JourneyScope: String, CaseIterable, Identifiable {
-    case personal = "Mon trajet"
-    case global = "Trajet global"
+    case personal
+    case global
 
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .personal: return L10n.scopePersonal
+        case .global: return L10n.scopeGlobal
+        }
+    }
 }
 
 private enum Theme {
@@ -163,8 +170,8 @@ struct TrainPopoverView: View {
                 case .searching:
                     EmptyStateView(
                         icon: "wifi",
-                        title: "RECHERCHE DU PORTAIL",
-                        subtitle: "Connexion au portail embarqué SNCF en cours…"
+                        title: L10n.searchingTitle,
+                        subtitle: L10n.searchingSubtitle
                     )
                     .staggeredEntrance(appeared, index: 0)
                     .transition(.opacity)
@@ -310,7 +317,7 @@ private struct ConnectedContent: View {
                         .foregroundStyle(Theme.fg)
                         .contentTransition(.numericText())
 
-                    Text("HORS WI-FI")
+                    Text(L10n.offWifi)
                         .font(.system(size: 8.5, weight: .semibold))
                         .tracking(0.7)
                         .foregroundStyle(Theme.dim)
@@ -330,12 +337,12 @@ private struct ConnectedContent: View {
                 .shadow(color: dotColor.opacity(0.8), radius: 3)
 
             if delay > 0 {
-                Text("RETARD +\(delay) MIN")
+                Text(L10n.delayMinutes(delay))
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .tracking(0.5)
                     .foregroundStyle(Theme.warnYellow)
             } else {
-                Text("À L'HEURE")
+                Text(L10n.onTime)
                     .font(.system(size: 9.5, weight: .medium))
                     .tracking(0.6)
                     .foregroundStyle(Theme.dim)
@@ -385,7 +392,7 @@ private struct ConnectedContent: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "calendar")
                                     .font(.system(size: 9.5, weight: .medium))
-                                Text("RÉGLAGES")
+                                Text(L10n.settingsButton)
                                     .font(.system(size: 8.5, weight: .semibold))
                                     .tracking(0.5)
                             }
@@ -397,7 +404,7 @@ private struct ConnectedContent: View {
                                     .fill(Color.white.opacity(0.06))
                             )
                         }
-                        .help("Ouvrir Réglages Système → Calendriers")
+                        .help(L10n.helpOpenCalendarSettings)
                     } else if tracker.calendarAccess == .unknown {
                         TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
                             Task { await tracker.syncCalendarSeat() }
@@ -405,7 +412,7 @@ private struct ConnectedContent: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "calendar")
                                     .font(.system(size: 9.5, weight: .medium))
-                                Text("CALENDRIER")
+                                Text(L10n.calendarButton)
                                     .font(.system(size: 8.5, weight: .semibold))
                                     .tracking(0.5)
                             }
@@ -417,7 +424,7 @@ private struct ConnectedContent: View {
                                     .fill(Color.white.opacity(0.06))
                             )
                         }
-                        .help("Synchroniser la place et la descente depuis Calendrier Apple")
+                        .help(L10n.helpSyncCalendar)
                     }
 
                     // Dossier fallback only shown when Calendar did not provide a ticket and onboard Wi-Fi is active
@@ -427,7 +434,7 @@ private struct ConnectedContent: View {
                                 showDossierFallback.toggle()
                             }
                         } label: {
-                            Text("DOSSIER")
+                            Text(L10n.dossierButton)
                                 .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                                 .tracking(0.5)
                                 .foregroundStyle(showDossierFallback ? .white : Theme.dim)
@@ -438,7 +445,7 @@ private struct ConnectedContent: View {
                                         .fill(showDossierFallback ? accent : Color.white.opacity(0.06))
                                 )
                         }
-                        .help("Renseigner votre code dossier et nom sans utiliser Calendrier")
+                        .help(L10n.helpDossierFallback)
                     }
                 }
             }
@@ -454,27 +461,27 @@ private struct ConnectedContent: View {
     private var seatSummaryLabel: String {
         var parts: [String] = []
         if let coach = tracker.effectiveCoachNumber {
-            parts.append("Voiture \(coach)")
+            parts.append(L10n.coach(coach))
         }
         if let seat = tracker.effectiveSeatNumber {
-            parts.append("Place \(seat)")
+            parts.append(L10n.seat(seat))
         }
         if let cls = tracker.effectiveTravelClass, tracker.hasCalendarOrDossierTicket {
-            parts.append(cls == "1" ? "1re cl." : "\(cls)e cl.")
+            parts.append(L10n.travelClass(cls))
         }
         if !parts.isEmpty {
             return parts.joined(separator: " · ")
         }
         if let dossier = tracker.dossierTicket {
-            return "Dossier \(dossier.reference)"
+            return L10n.bookingRef(dossier.reference)
         }
         switch tracker.calendarAccess {
         case .denied:
-            return "Accès Calendrier refusé"
+            return L10n.calendarDeniedShort
         case .unknown:
-            return "Calendrier non autorisé"
+            return L10n.calendarNotAuthShort
         case .authorized:
-            return "Absent du Calendrier"
+            return L10n.notInCalendar
         }
     }
 
@@ -485,7 +492,7 @@ private struct ConnectedContent: View {
 
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                TextField("Code dossier", text: $dossierReference)
+                TextField(L10n.dossierPlaceholder, text: $dossierReference)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11, design: .monospaced))
                     .padding(.horizontal, 8)
@@ -500,7 +507,7 @@ private struct ConnectedContent: View {
                             .strokeBorder(Theme.border, lineWidth: 1)
                     )
 
-                TextField("Nom", text: $dossierLastName)
+                TextField(L10n.lastNamePlaceholder, text: $dossierLastName)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11))
                     .padding(.horizontal, 8)
@@ -577,7 +584,7 @@ private struct ConnectedContent: View {
                                 scope = item
                             }
                         } label: {
-                            Text(item.rawValue.uppercased())
+                            Text(item.title.uppercased())
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .tracking(0.6)
                                 .frame(maxWidth: .infinity)
@@ -629,17 +636,17 @@ private struct ConnectedContent: View {
             HStack(spacing: 0) {
                 odometerCell(
                     value: metrics.remainingTime.map { Formatters.compactDuration($0) } ?? "—",
-                    label: "RESTANT"
+                    label: L10n.remaining
                 )
                 Spacer()
                 odometerCell(
                     value: metrics.remainingDistanceKm.map { "\($0) km" } ?? "—",
-                    label: "DISTANCE"
+                    label: L10n.distance
                 )
                 Spacer()
                 odometerCell(
                     value: "\(metrics.progressPercent) %",
-                    label: "PROGRESSION",
+                    label: L10n.progress,
                     alignment: .trailing
                 )
             }
@@ -710,7 +717,7 @@ private struct ConnectedContent: View {
                             .lineLimit(1)
 
                         if isPersonalDest && !isLast {
-                            Text("DESCENTE")
+                            Text(L10n.stopBadge)
                                 .font(.system(size: 8, weight: .bold))
                                 .tracking(0.5)
                                 .foregroundStyle(accent)
@@ -741,7 +748,7 @@ private struct ConnectedContent: View {
                     .frame(height: 25)
                 }
                 .staggeredEntrance(appeared, index: 5 + index)
-                .help(index > 0 ? "Définir comme gare de descente" : "")
+                .help(index > 0 ? L10n.helpSetDestination : "")
             }
         }
     }
@@ -791,22 +798,22 @@ private struct OfflineStateView: View {
     private var title: String {
         switch reason {
         case .noWifiAndCalendarDenied:
-            return "ACCÈS CALENDRIER REFUSÉ"
+            return L10n.offlineDeniedTitle
         case .noWifiAndCalendarNotAuthorized:
-            return "HORS WI-FI SNCF"
+            return L10n.offlineNotAuthTitle
         case .noWifiAndNoCalendarEvent:
-            return "AUCUN TRAIN EN COURS"
+            return L10n.offlineNoEventTitle
         }
     }
 
     private var subtitle: String {
         switch reason {
         case .noWifiAndCalendarDenied:
-            return "Non connecté au Wi-Fi SNCF et accès à Calendrier Apple refusé."
+            return L10n.offlineDeniedSubtitle
         case .noWifiAndCalendarNotAuthorized:
-            return "Non connecté au Wi-Fi SNCF. Autorisez Calendrier Apple pour suivre vos trajets hors Wi-Fi."
+            return L10n.offlineNotAuthSubtitle
         case .noWifiAndNoCalendarEvent:
-            return "Non connecté au Wi-Fi SNCF et aucun trajet détecté dans Calendrier Apple."
+            return L10n.offlineNoEventSubtitle
         }
     }
 
@@ -831,7 +838,7 @@ private struct OfflineStateView: View {
                 TactileRippleButton(cornerRadius: 7, rippleColor: .white) {
                     Task { await tracker.requestCalendarAccessAndRefresh() }
                 } label: {
-                    Text("AUTORISER CALENDRIER")
+                    Text(L10n.allowCalendar)
                         .font(.system(size: 9.5, weight: .semibold))
                         .tracking(0.6)
                         .foregroundStyle(.white)
@@ -849,7 +856,7 @@ private struct OfflineStateView: View {
                         NSWorkspace.shared.open(url)
                     }
                 } label: {
-                    Text("OUVRIR RÉGLAGES")
+                    Text(L10n.openSettings)
                         .font(.system(size: 9.5, weight: .semibold))
                         .tracking(0.6)
                         .foregroundStyle(.white)
@@ -911,9 +918,9 @@ private struct FooterBar: View {
                         tracker.displayStyle = style
                     } label: {
                         if tracker.displayStyle == style {
-                            Label(style.rawValue, systemImage: "checkmark")
+                            Label(style.title, systemImage: "checkmark")
                         } else {
-                            Text(style.rawValue)
+                            Text(style.title)
                         }
                     }
                 }
@@ -924,7 +931,7 @@ private struct FooterBar: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Affichage dans la barre des menus")
+            .help(L10n.helpMenuBarDisplay)
 
             Spacer()
 
@@ -936,7 +943,7 @@ private struct FooterBar: View {
                     .foregroundStyle(Theme.dim)
                     .frame(width: 24, height: 22)
             }
-            .help("Actualiser maintenant")
+            .help(L10n.helpRefresh)
 
             TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
                 NSApplication.shared.terminate(nil)
@@ -946,7 +953,7 @@ private struct FooterBar: View {
                     .foregroundStyle(Theme.dim)
                     .frame(width: 24, height: 22)
             }
-            .help("Quitter Railbar")
+            .help(L10n.helpQuit)
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 8)
