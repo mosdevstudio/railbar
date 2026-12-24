@@ -217,6 +217,13 @@ struct TrainPopoverView: View {
                 .fill(Theme.border)
                 .frame(height: 1)
 
+            if let update = tracker.availableUpdate {
+                UpdateBanner(update: update)
+                Rectangle()
+                    .fill(Theme.border)
+                    .frame(height: 1)
+            }
+
             FooterBar(tracker: tracker)
                 .staggeredEntrance(appeared, index: 8)
         }
@@ -415,11 +422,18 @@ private struct ConnectedContent: View {
                     .fill(Theme.surface)
 
                 if visualMode == .model3D {
+                    let barCoach: Int? = {
+                        if let reported = tracker.onboardServices.bar?.coachNumber { return reported }
+                        if tracker.onboardServices.bar != nil && snapshot.portalKind == .tgv { return 4 }
+                        return nil
+                    }()
                     Train3DView(
                         portalKind: snapshot.portalKind,
                         speedKmh: snapshot.speedKmh,
                         coachNumber: tracker.effectiveCoachNumber,
-                        seatNumber: tracker.effectiveSeatNumber
+                        seatNumber: tracker.effectiveSeatNumber,
+                        barCoachNumber: barCoach,
+                        trolleyCoachNumber: tracker.onboardServices.trolley?.coachNumber
                     )
                     .transition(.opacity)
                 } else {
@@ -1284,6 +1298,44 @@ private struct EmptyStateView: View {
     }
 }
 
+// MARK: - Update Banner
+
+private struct UpdateBanner: View {
+    let update: AppUpdateInfo
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.highspeed)
+
+            Text(L10n.updateAvailable(update.version))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Theme.fg)
+
+            Spacer()
+
+            TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
+                NSWorkspace.shared.open(update.downloadURL)
+            } label: {
+                Text(L10n.updateButton)
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .tracking(0.5)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Theme.highspeed)
+                    )
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Theme.highspeed.opacity(0.08))
+    }
+}
+
 // MARK: - Footer Controls
 
 private struct FooterBar: View {
@@ -1324,6 +1376,14 @@ private struct FooterBar: View {
                     } else {
                         Text(L10n.launchAtLoginMenu)
                     }
+                }
+
+                Divider()
+
+                Button {
+                    Task { await tracker.checkForUpdates(force: true) }
+                } label: {
+                    Text(L10n.checkUpdatesMenu)
                 }
             } label: {
                 Image(systemName: "slider.horizontal.3")

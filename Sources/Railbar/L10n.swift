@@ -122,6 +122,13 @@ enum L10n {
         tr("Votre \(train) arrive dans \(minutes) min.", "Your \(train) arrives in \(minutes) min.")
     }
 
+    // Updates
+    static var checkUpdatesMenu: String { tr("Vérifier les mises à jour…", "Check for updates…") }
+    static func updateAvailable(_ version: String) -> String {
+        tr("v\(version) disponible", "v\(version) available")
+    }
+    static var updateButton: String { tr("METTRE À JOUR", "UPDATE") }
+
     // Odometers & timeline
     static var departure: String { tr("Départ", "Departure") }
     static var arrival: String { tr("Arrivée", "Arrival") }

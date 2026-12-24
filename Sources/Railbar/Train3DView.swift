@@ -79,9 +79,12 @@ struct Train3DView: NSViewRepresentable {
     let speedKmh: Int
     let coachNumber: Int?
     let seatNumber: String?
+    let barCoachNumber: Int?
+    let trolleyCoachNumber: Int?
 
     private var spec: RollingStockSpec {
-        RollingStockSpec.forKind(portalKind, minCoaches: coachNumber ?? 0)
+        let highest = max(coachNumber ?? 0, max(barCoachNumber ?? 0, trolleyCoachNumber ?? 0))
+        return RollingStockSpec.forKind(portalKind, minCoaches: highest)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -103,6 +106,8 @@ struct Train3DView: NSViewRepresentable {
             spec: spec,
             coachNumber: coachNumber,
             seatNumber: seatNumber,
+            barCoachNumber: barCoachNumber,
+            trolleyCoachNumber: trolleyCoachNumber,
             speedKmh: speedKmh
         )
 
@@ -125,10 +130,18 @@ struct Train3DView: NSViewRepresentable {
                 spec: currentSpec,
                 coachNumber: coachNumber,
                 seatNumber: seatNumber,
+                barCoachNumber: barCoachNumber,
+                trolleyCoachNumber: trolleyCoachNumber,
                 speedKmh: speedKmh
             )
         } else {
-            context.coordinator.updateSeatHighlight(coachNumber: coachNumber, seatNumber: seatNumber, spec: currentSpec)
+            context.coordinator.updateMarkers(
+                coachNumber: coachNumber,
+                seatNumber: seatNumber,
+                barCoachNumber: barCoachNumber,
+                trolleyCoachNumber: trolleyCoachNumber,
+                spec: currentSpec
+            )
             context.coordinator.updateSpeed(speedKmh: speedKmh)
         }
     }
@@ -229,6 +242,22 @@ struct Train3DView: NSViewRepresentable {
         marker.isHidden = true
         trainNode.addChildNode(marker)
         coordinator.markerNode = marker
+
+        let barBeacon = buildServiceBeacon(
+            color: NSColor(calibratedRed: 0.92, green: 0.25, blue: 0.48, alpha: 1), // Carmillon bar marker
+            radius: 0.065
+        )
+        barBeacon.isHidden = true
+        trainNode.addChildNode(barBeacon)
+        coordinator.barMarkerNode = barBeacon
+
+        let trolleyBeacon = buildServiceBeacon(
+            color: NSColor(calibratedRed: 0.20, green: 0.82, blue: 0.48, alpha: 1), // Emerald live trolley marker
+            radius: 0.072
+        )
+        trolleyBeacon.isHidden = true
+        trainNode.addChildNode(trolleyBeacon)
+        coordinator.trolleyMarkerNode = trolleyBeacon
 
         scene.rootNode.addChildNode(trainNode)
         return scene
@@ -561,6 +590,34 @@ struct Train3DView: NSViewRepresentable {
         return group
     }
 
+    private static func buildServiceBeacon(color: NSColor, radius: CGFloat) -> SCNNode {
+        let group = SCNNode()
+
+        // Glowing orb + subtle ring for bar car / live food trolley
+        let orb = SCNNode(geometry: SCNSphere(radius: radius))
+        let mat = SCNMaterial()
+        mat.lightingModel = .blinn
+        mat.diffuse.contents = color
+        mat.emission.contents = color.withAlphaComponent(0.65)
+        orb.geometry?.firstMaterial = mat
+        group.addChildNode(orb)
+
+        let ring = SCNNode(geometry: SCNTorus(ringRadius: radius * 1.45, pipeRadius: 0.012))
+        let ringMat = SCNMaterial()
+        ringMat.lightingModel = .constant
+        ringMat.diffuse.contents = color.withAlphaComponent(0.55)
+        ring.geometry?.firstMaterial = ringMat
+        group.addChildNode(ring)
+
+        let pulseUp = SCNAction.scale(to: 1.15, duration: 1.0)
+        pulseUp.timingMode = .easeInEaseOut
+        let pulseDown = SCNAction.scale(to: 0.92, duration: 1.0)
+        pulseDown.timingMode = .easeInEaseOut
+        ring.runAction(.repeatForever(.sequence([pulseUp, pulseDown])))
+
+        return group
+    }
+
     // MARK: - Calibrated Materials (No HDR Clipping)
 
     private static func satinMaterial(color: NSColor, shininess: CGFloat) -> SCNMaterial {
@@ -599,6 +656,8 @@ struct Train3DView: NSViewRepresentable {
         var cameraPivot: SCNNode?
         var coachNodes: [Int: SCNNode] = [:]
         var markerNode: SCNNode?
+        var barMarkerNode: SCNNode?
+        var trolleyMarkerNode: SCNNode?
         var sleeperStrip: SCNNode?
         var catenaryStrip: SCNNode?
         var speedLinesStrip: SCNNode?
@@ -615,6 +674,8 @@ struct Train3DView: NSViewRepresentable {
             spec: RollingStockSpec,
             coachNumber: Int?,
             seatNumber: String?,
+            barCoachNumber: Int?,
+            trolleyCoachNumber: Int?,
             speedKmh: Int
         ) {
             currentPortalKind = portalKind
@@ -622,7 +683,14 @@ struct Train3DView: NSViewRepresentable {
             currentSpeedKmh = -1
 
             view.scene = Train3DView.buildScene(spec: spec, coordinator: self)
-            updateSeatHighlight(coachNumber: coachNumber, seatNumber: seatNumber, spec: spec, animated: false)
+            updateMarkers(
+                coachNumber: coachNumber,
+                seatNumber: seatNumber,
+                barCoachNumber: barCoachNumber,
+                trolleyCoachNumber: trolleyCoachNumber,
+                spec: spec,
+                animated: false
+            )
             updateSpeed(speedKmh: speedKmh)
         }
 
@@ -636,18 +704,24 @@ struct Train3DView: NSViewRepresentable {
             pivot.eulerAngles = SCNVector3(pitch, yaw, 0)
         }
 
-        func updateSeatHighlight(
+        func updateMarkers(
             coachNumber: Int?,
             seatNumber: String?,
+            barCoachNumber: Int?,
+            trolleyCoachNumber: Int?,
             spec: RollingStockSpec,
             animated: Bool = true
         ) {
             SCNTransaction.begin()
-            SCNTransaction.animationDuration = animated ? 0.35 : 0.0
+            SCNTransaction.animationDuration = animated ? 0.45 : 0.0
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+
+            let barColor = NSColor(calibratedRed: 0.82, green: 0.16, blue: 0.42, alpha: 1)
 
             for (number, node) in coachNodes {
                 let isSelected = (coachNumber != nil && number == coachNumber)
+                let isBar = (!isSelected && barCoachNumber != nil && number == barCoachNumber)
+
                 if let hull = node.childNode(withName: "hull_\(number)", recursively: false) {
                     let hullColor = isSelected
                         ? (spec.bodyColor.blended(withFraction: 0.35, of: .white) ?? spec.bodyColor)
@@ -655,24 +729,29 @@ struct Train3DView: NSViewRepresentable {
                     hull.geometry?.firstMaterial = Train3DView.satinMaterial(color: hullColor, shininess: 0.4)
                 }
                 if let roof = node.childNode(withName: "roof_\(number)", recursively: false) {
-                    let roofMat = Train3DView.satinMaterial(
-                        color: isSelected ? spec.accentColor : spec.roofColor,
-                        shininess: 0.3
-                    )
+                    let targetColor = isSelected ? spec.accentColor : (isBar ? barColor : spec.roofColor)
+                    let roofMat = Train3DView.satinMaterial(color: targetColor, shininess: 0.3)
                     if isSelected {
                         roofMat.emission.contents = spec.accentColor.withAlphaComponent(0.35)
+                    } else if isBar {
+                        roofMat.emission.contents = barColor.withAlphaComponent(0.28)
                     }
                     roof.geometry?.firstMaterial = roofMat
                 }
                 for winName in ["win_upper_\(number)", "win_lower_\(number)"] {
                     if let win = node.childNode(withName: winName, recursively: false) {
-                        win.geometry?.firstMaterial = isSelected
-                            ? Train3DView.highlightedGlassMaterial(accent: spec.accentColor)
-                            : Train3DView.darkGlassMaterial()
+                        if isSelected {
+                            win.geometry?.firstMaterial = Train3DView.highlightedGlassMaterial(accent: spec.accentColor)
+                        } else if isBar {
+                            win.geometry?.firstMaterial = Train3DView.highlightedGlassMaterial(accent: barColor)
+                        } else {
+                            win.geometry?.firstMaterial = Train3DView.darkGlassMaterial()
+                        }
                     }
                 }
             }
 
+            // Passenger seat beacon
             if let coachNumber, let target = coachNodes[coachNumber] {
                 if let marker = markerNode {
                     marker.isHidden = false
@@ -694,6 +773,23 @@ struct Train3DView: NSViewRepresentable {
             } else {
                 markerNode?.isHidden = true
                 cameraPivot?.position = SCNVector3(0, 0.28, 0)
+            }
+
+            // Bar car beacon
+            if let barCoach = barCoachNumber, let target = coachNodes[barCoach], barCoach != coachNumber {
+                barMarkerNode?.isHidden = false
+                barMarkerNode?.position = SCNVector3(target.position.x, spec.height + 0.24, 0)
+            } else {
+                barMarkerNode?.isHidden = true
+            }
+
+            // Live food trolley beacon (glides smoothly from coach to coach as it moves through the train)
+            if let trolleyCoach = trolleyCoachNumber, let target = coachNodes[trolleyCoach] {
+                let offsetX: CGFloat = (trolleyCoach == coachNumber) ? 0.34 : 0
+                trolleyMarkerNode?.isHidden = false
+                trolleyMarkerNode?.position = SCNVector3(target.position.x + offsetX, spec.height + 0.24, 0)
+            } else {
+                trolleyMarkerNode?.isHidden = true
             }
 
             SCNTransaction.commit()

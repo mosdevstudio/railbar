@@ -403,4 +403,26 @@ struct RailbarTests {
         let poi = NearbyPOI.parse(from: poiJSON)
         #expect(poi?.name == "Viaduc de Garabit")
     }
+
+    @Test("Detects newer GitHub Release version and DMG asset")
+    func detectNewerReleaseUpdate() {
+        let json = """
+        {
+          "tag_name": "v1.2.0",
+          "html_url": "https://github.com/mosdevstudio/railbar/releases/tag/v1.2.0",
+          "assets": [
+            {
+              "name": "Railbar.dmg",
+              "browser_download_url": "https://github.com/mosdevstudio/railbar/releases/download/v1.2.0/Railbar.dmg"
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let update = UpdateChecker.parseUpdate(from: json, currentVersion: "1.1.0")
+        #expect(update?.version == "1.2.0")
+        #expect(update?.downloadURL.lastPathComponent == "Railbar.dmg")
+        #expect(UpdateChecker.parseUpdate(from: json, currentVersion: "1.2.0") == nil)
+        #expect(UpdateChecker.parseUpdate(from: json, currentVersion: "2.0.0") == nil)
+    }
 }

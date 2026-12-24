@@ -26,9 +26,18 @@ Grandement inspirée par [derhuerst/sncf-wifi-portal-client](https://github.com/
 
 ## Installation
 
+### Homebrew
+
+```bash
+brew tap mosdevstudio/railbar https://github.com/mosdevstudio/railbar
+brew install --cask railbar
+```
+
+### Téléchargement manuel
+
 1. Téléchargez `Railbar.dmg` depuis la dernière [Release](../../releases/latest).
 2. Ouvrez le `.dmg` et glissez **Railbar.app** dans **Applications**.
-3. Au premier lancement (application non notarisée Apple Developer), ouvrez *Réglages Système → Confidentialité et sécurité → Ouvrir quand même*.
+3. Au premier lancement (application non notarisée Apple Developer), ouvrez *Réglages Système → Confidentialité et sécurité → Ouvrir quand même* (ou exécutez `xattr -dr com.apple.quarantine /Applications/Railbar.app`).
 
 ## Fonctionnement
 

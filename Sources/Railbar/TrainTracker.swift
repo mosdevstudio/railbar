@@ -46,6 +46,7 @@ final class TrainTracker {
     var destinationConnections: [StationDeparture] = []
     var onboardServices = OnboardServicesInfo()
     var tripStats = TripStats()
+    var availableUpdate: AppUpdateInfo?
     var arrivalAlertEnabled: Bool = UserDefaults.standard.object(forKey: "arrivalAlertEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(arrivalAlertEnabled, forKey: "arrivalAlertEnabled")
@@ -67,6 +68,7 @@ final class TrainTracker {
     private let calendarReader = CalendarTicketReader()
     private let realtimeFeed = SNCFRealtimeFeed()
     private let notifier = ArrivalNotifier()
+    private let updateChecker = UpdateChecker()
     private var pollingTask: Task<Void, Never>?
     private var hasSyncedCalendarForTrain: String?
     private var loadedGraphForTrain: String?
@@ -104,6 +106,18 @@ final class TrainTracker {
     init(autoStart: Bool = true) {
         if autoStart {
             startPolling()
+            Task { await checkForUpdates(force: false) }
+        }
+    }
+
+    var currentAppVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
+    }
+
+    func checkForUpdates(force: Bool) async {
+        if let update = await updateChecker.checkIfNeeded(currentVersion: currentAppVersion, force: force) {
+            availableUpdate = update
+            layoutPulse += 1
         }
     }
 
