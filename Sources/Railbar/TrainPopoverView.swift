@@ -1500,6 +1500,16 @@ private struct FooterBar: View {
                     }
                 }
 
+                Button {
+                    tracker.autoHideWhenIdle.toggle()
+                } label: {
+                    if tracker.autoHideWhenIdle {
+                        Label(L10n.autoHideMenu, systemImage: "checkmark")
+                    } else {
+                        Text(L10n.autoHideMenu)
+                    }
+                }
+
                 Divider()
 
                 Button {

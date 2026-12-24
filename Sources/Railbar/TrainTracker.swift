@@ -61,6 +61,15 @@ final class TrainTracker {
             launchAtLoginEnabled = LaunchAtLogin.isEnabled
         }
     }
+    var autoHideWhenIdle: Bool = UserDefaults.standard.bool(forKey: "autoHideWhenIdle") {
+        didSet {
+            UserDefaults.standard.set(autoHideWhenIdle, forKey: "autoHideWhenIdle")
+            if !autoHideWhenIdle {
+                temporarilyRevealed = false
+            }
+        }
+    }
+    var temporarilyRevealed: Bool = false
     var isPopoverPresented: Bool = false
     var layoutPulse: Int = 0
 
@@ -100,8 +109,9 @@ final class TrainTracker {
         calendarSeat != nil || dossierTicket != nil
     }
 
-    /// Show the menu bar item only when a train is active (or while awaiting initial Calendar permission).
+    /// Always visible unless the user enables "Hide when no train is active" (re-launching the app reveals it).
     var shouldShowMenuBarItem: Bool {
+        if !autoHideWhenIdle || temporarilyRevealed { return true }
         if case .connected = state { return true }
         return calendarAccess == .unknown
     }

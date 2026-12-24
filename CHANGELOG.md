@@ -2,6 +2,12 @@
 
 All notable changes to Railbar are documented in this file.
 
+## [1.3.0] - 2026-12-24
+
+### Added
+- **Optional menu bar auto-hide**: new *Hide when no train is active* toggle in Settings (visible by default with an outline train icon when idle so first-time users always see the app immediately).
+- **Re-open reveal**: re-launching Railbar from Spotlight or Applications while auto-hidden immediately reveals the menu bar icon and opens the panel.
+
 ## [1.2.0] - 2026-12-24
 
 ### Added

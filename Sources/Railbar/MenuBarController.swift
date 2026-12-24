@@ -26,6 +26,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         observeMenuBarTitle()
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        tracker.temporarilyRevealed = true
+        updateStatusButton()
+        if !isVisible {
+            showPanel()
+        }
+        return true
+    }
+
     // MARK: - Status Item
 
     private func setupStatusItem() {

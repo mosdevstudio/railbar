@@ -115,6 +115,7 @@ enum L10n {
     // Notifications & Launch at login
     static var arrivalAlertMenu: String { tr("Alerte 10 min avant descente", "Alert 10 min before stop") }
     static var launchAtLoginMenu: String { tr("Lancer au démarrage", "Launch at login") }
+    static var autoHideMenu: String { tr("Masquer hors trajet", "Hide when no train is active") }
     static func arrivalNotifTitle(_ station: String) -> String {
         tr("Descente à \(station)", "Arriving at \(station)")
     }

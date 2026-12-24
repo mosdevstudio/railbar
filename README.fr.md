@@ -37,7 +37,7 @@ brew install --cask railbar
 - **Wi-Fi embarqué & services à bord** (`wifi.sncf`, `wifi.intercites.sncf`, `ouifi.sncf`) : vitesse GPS en direct, radar de couverture Wi-Fi, météo à destination, attente au bar et carte dépliable avec ruptures de stock, points d'intérêt proches, correspondances en gare d'arrivée et statistiques de trajet. Compatible VPN actif (fallback DNS local sur `en0`).
 - **Hors Wi-Fi du train (4G/5G, TER, rames sans Wi-Fi)** : détection automatique du trajet en cours via Calendrier Apple (`EventKit`) et retards en temps réel depuis le flux public SNCF GTFS-RT (`transport.data.gouv.fr`, sans clé API), également fusionnés à bord si le routeur du train est en retard.
 - **Calendrier Apple & alertes** : extrait automatiquement voiture, place, badge de classe et gare de descente (bascule *Mon trajet / Trajet global*), alerte 10 min avant votre arrêt, lancement au démarrage et vérification des mises à jour GitHub Releases.
-- **Discrète** : icône vectorielle dédiée qui n'apparaît dans la barre des menus que lorsqu'un train est actif.
+- **Discrète** : icône vectorielle dédiée avec option *Masquer hors trajet* dans les réglages (relancer l'app la réaffiche à tout moment).
 
 ## Compilation depuis les sources
 

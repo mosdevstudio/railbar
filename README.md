@@ -37,7 +37,7 @@ brew install --cask railbar
 - **Onboard Wi-Fi & services** (`wifi.sncf`, `wifi.intercites.sncf`, `ouifi.sncf`): live GPS speed, Wi-Fi coverage radar, destination weather, bar waiting time & expandable menu with stock availability, nearby landmarks, destination trainboard connections, and trip stats. Works even with a VPN active (local DNS fallback on `en0`).
 - **Off train Wi-Fi (4G/5G, TER, trains without Wi-Fi)**: detects your active trip from Apple Calendar (`EventKit`) and pulls live delays from the public SNCF GTFS-RT feed (`transport.data.gouv.fr`, no API key required). GTFS-RT delays are also merged while onboard when the train router lags behind.
 - **Apple Calendar & smart alerts**: automatically extracts coach, seat, class badge, and destination stop (*My trip / Full route* toggle), sends a 10-minute arrival alert, supports Launch at Login, and checks GitHub Releases for updates.
-- **Unobtrusive**: custom monochrome menu bar icon that only appears when a train is active.
+- **Unobtrusive**: custom monochrome menu bar icon with an optional *Hide when no train is active* setting (re-launching the app reveals it anytime).
 
 ## Build from source
 
