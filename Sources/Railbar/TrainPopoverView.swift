@@ -244,6 +244,7 @@ private struct ConnectedContent: View {
     @State private var scope: JourneyScope = .personal
     @State private var visualMode: VisualMode = .model3D
     @State private var detailTab: DetailTab = .stops
+    @State private var showBarMenu: Bool = false
     @State private var showDossierFallback: Bool = false
     @State private var dossierReference: String = ""
     @State private var dossierLastName: String = ""
@@ -427,7 +428,9 @@ private struct ConnectedContent: View {
                 if visualMode == .model3D {
                     let barCoach: Int? = {
                         if let reported = tracker.onboardServices.bar?.coachNumber { return reported }
-                        if tracker.onboardServices.bar != nil && snapshot.portalKind == .tgv { return 4 }
+                        if tracker.onboardServices.bar != nil && snapshot.portalKind == .tgv {
+                            return ((tracker.effectiveCoachNumber ?? 0) >= 11) ? 14 : 4
+                        }
                         return nil
                     }()
                     Train3DView(
@@ -462,6 +465,25 @@ private struct ConnectedContent: View {
                     .foregroundStyle(hasSeatInfo ? Theme.fg : Theme.dim)
                     .lineLimit(1)
                     .animation(Theme.snappy, value: seatSummaryLabel)
+
+                if let cls = tracker.effectiveTravelClass, tracker.hasCalendarOrDossierTicket {
+                    let isFirst = cls.hasPrefix("1")
+                    Text(L10n.travelClass(cls).uppercased())
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                        .tracking(0.4)
+                        .foregroundStyle(isFirst ? Theme.warnYellow : Theme.dim)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(isFirst ? Theme.warnYellow.opacity(0.14) : Color.white.opacity(0.07))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(isFirst ? Theme.warnYellow.opacity(0.32) : Theme.border, lineWidth: 0.75)
+                        )
+                        .fixedSize()
+                }
 
                 Spacer()
 
@@ -579,9 +601,6 @@ private struct ConnectedContent: View {
         }
         if let seat = tracker.effectiveSeatNumber {
             parts.append(L10n.seat(seat))
-        }
-        if let cls = tracker.effectiveTravelClass, tracker.hasCalendarOrDossierTicket {
-            parts.append(L10n.travelClass(cls))
         }
         if !parts.isEmpty {
             return parts.joined(separator: " · ")
@@ -959,13 +978,8 @@ private struct ConnectedContent: View {
 
             if services.hasAnyServiceCard {
                 VStack(spacing: 6) {
-                    if let bar = services.bar {
-                        onboardServiceRow(
-                            icon: "cup.and.saucer.fill",
-                            title: L10n.barCar,
-                            detail: barDetail(bar),
-                            tint: barTint(bar.level)
-                        )
+                    if services.bar != nil || !services.barMenu.isEmpty {
+                        barServiceCard(bar: services.bar, menu: services.barMenu)
                     }
 
                     if let trolley = services.trolley {
@@ -973,7 +987,7 @@ private struct ConnectedContent: View {
                             icon: "cart.fill",
                             title: L10n.foodTrolley,
                             detail: L10n.inCoach(trolley.coachNumber),
-                            tint: accent
+                            tint: Theme.okGreen
                         )
                     }
 
@@ -988,6 +1002,112 @@ private struct ConnectedContent: View {
                 }
             }
         }
+    }
+
+    private func barServiceCard(bar: BarAttendanceInfo?, menu: [BarMenuItem]) -> some View {
+        let availableCount = menu.filter(\.available).count
+        let tint = bar.map { barTint($0.level) } ?? Theme.longDistance
+        let detailText: String = {
+            if let bar {
+                return barDetail(bar)
+            }
+            return L10n.barAvailableCount(availableCount, menu.count)
+        }()
+
+        return VStack(spacing: 0) {
+            TactileRippleButton(cornerRadius: 8, rippleColor: .white) {
+                guard !menu.isEmpty else { return }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    showBarMenu.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "cup.and.saucer.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 14)
+
+                    Text(L10n.barCar)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.dim)
+
+                    Spacer()
+
+                    Text(detailText)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.fg)
+                        .lineLimit(1)
+
+                    if !menu.isEmpty {
+                        Image(systemName: showBarMenu ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Theme.dim)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+            }
+
+            if showBarMenu && !menu.isEmpty {
+                Rectangle()
+                    .fill(Theme.border)
+                    .frame(height: 1)
+
+                VStack(spacing: 5) {
+                    HStack {
+                        Text(L10n.barMenuTitle.uppercased())
+                            .font(.system(size: 8, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(Theme.dim)
+                        Spacer()
+                        Text(L10n.barAvailableCount(availableCount, menu.count))
+                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Theme.okGreen)
+                    }
+                    .padding(.bottom, 2)
+
+                    ForEach(menu) { item in
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(item.available ? Theme.okGreen : Theme.dim.opacity(0.4))
+                                .frame(width: 5, height: 5)
+
+                            Text(item.name)
+                                .font(.system(size: 10.5, weight: item.available ? .medium : .regular))
+                                .foregroundStyle(item.available ? Theme.fg : Theme.dim.opacity(0.55))
+                                .strikethrough(!item.available)
+                                .lineLimit(1)
+
+                            Spacer()
+
+                            if !item.available {
+                                Text(L10n.soldOut.uppercased())
+                                    .font(.system(size: 7.5, weight: .bold))
+                                    .tracking(0.4)
+                                    .foregroundStyle(Theme.warnYellow)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Theme.warnYellow.opacity(0.14), in: Capsule())
+                            } else if let price = item.formattedPrice {
+                                Text(price)
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(Theme.dim)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
+        )
     }
 
     private func barDetail(_ bar: BarAttendanceInfo) -> String {
@@ -1386,6 +1506,14 @@ private struct FooterBar: View {
                     Task { await tracker.checkForUpdates(force: true) }
                 } label: {
                     Text(L10n.checkUpdatesMenu)
+                }
+
+                Button {
+                    if let url = URL(string: "https://github.com/mosdevstudio/railbar/issues/new/choose") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Text(L10n.feedbackMenu)
                 }
             } label: {
                 Image(systemName: "slider.horizontal.3")

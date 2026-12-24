@@ -120,14 +120,13 @@ struct TrainMapView: View {
                     style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round, dash: [3, 3])
                 )
 
-                // Traveled segment up to live train position (or progressFraction)
-                let traveledPoints = buildTraveledPolyline(
-                    track: track,
+                // Traveled segment trimmed directly from fullPath so it stays 100% flush on the track
+                let traveledFraction = computeTraveledFraction(
                     projectedTrack: projectedTrack,
                     project: project
                 )
-                if traveledPoints.count >= 2 {
-                    let traveledPath = smoothPath(through: traveledPoints)
+                if traveledFraction > 0.005 {
+                    let traveledPath = fullPath.trimmedPath(from: 0, to: traveledFraction)
                     ctx.stroke(
                         traveledPath,
                         with: .color(accent.opacity(0.35)),
@@ -278,42 +277,50 @@ struct TrainMapView: View {
         return path
     }
 
-    private func buildTraveledPolyline(
-        track: [RouteCoordinate],
+    private func computeTraveledFraction(
         projectedTrack: [CGPoint],
         project: (RouteCoordinate) -> CGPoint
-    ) -> [CGPoint] {
-        guard projectedTrack.count >= 2 else { return [] }
-        // Project live GPS onto closest segment if available
-        if let lat = snapshot.latitude, let lon = snapshot.longitude {
-            let livePt = project(RouteCoordinate(latitude: lat, longitude: lon))
-            var bestIdx = 0
-            var bestDist = CGFloat.greatestFiniteMagnitude
-            for i in 0..<(projectedTrack.count - 1) {
-                let mid = CGPoint(
-                    x: (projectedTrack[i].x + projectedTrack[i + 1].x) * 0.5,
-                    y: (projectedTrack[i].y + projectedTrack[i + 1].y) * 0.5
-                )
-                let d = hypot(livePt.x - mid.x, livePt.y - mid.y)
-                if d < bestDist {
-                    bestDist = d
-                    bestIdx = i
-                }
-            }
-            var result = Array(projectedTrack.prefix(bestIdx + 1))
-            result.append(livePt)
-            return result
+    ) -> CGFloat {
+        guard projectedTrack.count >= 2 else { return 0 }
+        guard let lat = snapshot.latitude, let lon = snapshot.longitude else {
+            return CGFloat(max(0, min(1, snapshot.progressFraction)))
         }
 
-        let frac = max(0, min(1, snapshot.progressFraction))
-        let scaled = frac * Double(projectedTrack.count - 1)
-        let whole = min(projectedTrack.count - 2, Int(scaled))
-        let rem = CGFloat(scaled - Double(whole))
-        var result = Array(projectedTrack.prefix(whole + 1))
-        let a = projectedTrack[whole]
-        let b = projectedTrack[whole + 1]
-        result.append(CGPoint(x: a.x + (b.x - a.x) * rem, y: a.y + (b.y - a.y) * rem))
-        return result
+        let livePt = project(RouteCoordinate(latitude: lat, longitude: lon))
+        var totalLen: CGFloat = 0
+        var segLengths: [CGFloat] = []
+        for i in 0..<(projectedTrack.count - 1) {
+            let len = hypot(projectedTrack[i + 1].x - projectedTrack[i].x,
+                            projectedTrack[i + 1].y - projectedTrack[i].y)
+            segLengths.append(len)
+            totalLen += len
+        }
+        guard totalLen > 0 else { return CGFloat(max(0, min(1, snapshot.progressFraction))) }
+
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        var bestAlong: CGFloat = 0
+        var cumulative: CGFloat = 0
+
+        for i in 0..<(projectedTrack.count - 1) {
+            let a = projectedTrack[i]
+            let b = projectedTrack[i + 1]
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let lenSq = dx * dx + dy * dy
+            let t: CGFloat = lenSq > 0
+                ? max(0, min(1, ((livePt.x - a.x) * dx + (livePt.y - a.y) * dy) / lenSq))
+                : 0
+            let projX = a.x + dx * t
+            let projY = a.y + dy * t
+            let d = hypot(livePt.x - projX, livePt.y - projY)
+            if d < bestDist {
+                bestDist = d
+                bestAlong = cumulative + segLengths[i] * t
+            }
+            cumulative += segLengths[i]
+        }
+
+        return max(0, min(1, bestAlong / totalLen))
     }
 
     private static func shortCityName(_ raw: String) -> String {

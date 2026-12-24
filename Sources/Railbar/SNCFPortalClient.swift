@@ -110,8 +110,13 @@ struct SNCFPortalClient: Sendable {
     }
 
     func fetchOnboardServices(portal: SNCFPortalKind, destinationCode: String?) async -> OnboardServicesInfo {
-        async let barData = fetchRawData(portal: portal, path: "bar/attendance")
-        async let trolleyData = fetchRawData(portal: portal, path: "food/trolley/position")
+        async let barData: Data? = (portal == .tgv) ? fetchRawData(portal: portal, path: "bar/attendance") : nil
+        async let barMenuData: Data? = {
+            guard portal == .tgv else { return nil }
+            if let d = await fetchRawData(portal: portal, path: "bar/menu") { return d }
+            return await fetchRawData(portal: portal, path: "bar/products")
+        }()
+        async let trolleyData: Data? = (portal == .intercites) ? fetchRawData(portal: portal, path: "food/trolley/position") : nil
         async let poiData = fetchRawData(portal: portal, path: "poi")
         async let weatherData: Data? = {
             guard let code = destinationCode?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -122,10 +127,11 @@ struct SNCFPortalClient: Sendable {
             return await fetchRawData(portal: portal, path: "weather/\(code)")
         }()
 
-        let (bData, tData, pData, wData) = await (barData, trolleyData, poiData, weatherData)
+        let (bData, mData, tData, pData, wData) = await (barData, barMenuData, trolleyData, poiData, weatherData)
 
         return OnboardServicesInfo(
             bar: bData.flatMap { BarAttendanceInfo.parse(from: $0) },
+            barMenu: mData.map { BarMenuItem.parse(from: $0) } ?? [],
             trolley: tData.flatMap { FoodTrolleyInfo.parse(from: $0) },
             weather: wData.flatMap { DestinationWeather.parse(from: $0) },
             nearbyPOI: pData.flatMap { NearbyPOI.parse(from: $0) }

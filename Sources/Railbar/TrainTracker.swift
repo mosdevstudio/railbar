@@ -75,6 +75,7 @@ final class TrainTracker {
     private var lastAuxFetchAt: Date?
     private var lastTrainboardStation: String?
     private let demoKind: SNCFPortalKind?
+    private let demoDoubleConsist: Bool
     private var demoTick: Int = 0
 
     var effectiveCoachNumber: Int? {
@@ -106,7 +107,9 @@ final class TrainTracker {
     }
 
     init(autoStart: Bool = true) {
-        self.demoKind = Self.parseDemoArgument()
+        let demo = Self.parseDemoArgument()
+        self.demoKind = demo.kind
+        self.demoDoubleConsist = demo.isDouble
         if autoStart {
             startPolling()
             if demoKind == nil {
@@ -115,13 +118,14 @@ final class TrainTracker {
         }
     }
 
-    private static func parseDemoArgument() -> SNCFPortalKind? {
+    private static func parseDemoArgument() -> (kind: SNCFPortalKind?, isDouble: Bool) {
         for arg in ProcessInfo.processInfo.arguments.dropFirst() {
-            if arg == "--demo" || arg == "--demo=tgv" { return .tgv }
-            if arg == "--demo=intercites" { return .intercites }
-            if arg == "--demo=ouigo" { return .ouigo }
+            if arg == "--demo=tgv-um" || arg == "--demo=um" { return (.tgv, true) }
+            if arg == "--demo" || arg == "--demo=tgv" { return (.tgv, false) }
+            if arg == "--demo=intercites" { return (.intercites, false) }
+            if arg == "--demo=ouigo" { return (.ouigo, false) }
         }
-        return nil
+        return (nil, false)
     }
 
     var currentAppVersion: String {
@@ -425,23 +429,35 @@ final class TrainTracker {
                           latitude: 43.3027, longitude: 5.3806,
                           progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 96_000))
             ]
-            route = stops.compactMap { s in
-                guard let lat = s.latitude, let lon = s.longitude else { return nil }
-                return RouteCoordinate(latitude: lat, longitude: lon)
-            }
+            route = [
+                RouteCoordinate(latitude: 48.8443, longitude: 2.3744), // Paris Gare de Lyon
+                RouteCoordinate(latitude: 48.20, longitude: 3.10),     // Sens
+                RouteCoordinate(latitude: 47.42, longitude: 3.85),     // Morvan
+                RouteCoordinate(latitude: 46.79, longitude: 4.44),     // Le Creusot TGV
+                RouteCoordinate(latitude: 46.28, longitude: 4.78),     // Mâcon-Loché TGV
+                RouteCoordinate(latitude: 45.7606, longitude: 4.8594), // Lyon Part-Dieu
+                RouteCoordinate(latitude: 44.99, longitude: 4.98),     // Valence TGV
+                RouteCoordinate(latitude: 43.9219, longitude: 4.7861), // Avignon TGV
+                RouteCoordinate(latitude: 43.3027, longitude: 5.3806)  // Marseille Saint-Charles
+            ]
         }
 
         let details = TrainDetailsResponse(number: trainNumber, carrier: kind.rawValue, stops: stops)
         let gps = TrainGPSResponse(
             success: true, fix: 3, timestamp: FlexibleDouble(now.timeIntervalSince1970),
-            latitude: FlexibleDouble(isIntercites ? 44.35 : 46.78),
-            longitude: FlexibleDouble(isIntercites ? 0.25 : 4.85),
+            latitude: FlexibleDouble(isIntercites ? 44.35 : 46.79),
+            longitude: FlexibleDouble(isIntercites ? 0.25 : 4.44),
             altitude: FlexibleDouble(isIntercites ? 48 : 214),
             speed: FlexibleDouble(Double(liveSpeed) / 3.6),
             heading: FlexibleDouble(160)
         )
+        let demoClass: String? = switch kind {
+        case .tgv: "1"
+        case .intercites: "2"
+        case .ouigo: nil
+        }
         let conn = ConnectionStatusResponse(
-            active: true, grant: true, travelClass: isIntercites ? "2" : "1",
+            active: true, grant: true, travelClass: demoClass,
             statusCode: 200, statusDescription: nil, grantedBandwidth: nil, remainingData: nil, consumedData: nil
         )
         let stats = ConnectionStatisticsResponse(quality: isIntercites ? 3 : 5, devices: isIntercites ? 29 : 84)
@@ -450,9 +466,9 @@ final class TrainTracker {
         state = .connected(snap)
         calendarAccess = .authorized
         calendarSeat = CalendarSeatInfo(
-            coachNumber: 2,
+            coachNumber: demoDoubleConsist ? 12 : 2,
             seatNumber: isIntercites ? "44" : "62",
-            travelClass: isIntercites ? "2" : "1",
+            travelClass: demoClass,
             originCode: originCode,
             destinationCode: destCode,
             eventTitle: nil
@@ -463,8 +479,16 @@ final class TrainTracker {
         coverage = isIntercites
             ? CoverageSummary(upcomingLevels: [4, 4, 3, 1, 1, 3, 4, 5, 4, 4, 3, 4], nextWeakZoneMinutes: 6)
             : CoverageSummary(upcomingLevels: [5, 5, 4, 5, 5, 4, 4, 5, 5, 4, 5, 5], nextWeakZoneMinutes: nil)
+        let isTGV = (kind == .tgv)
         onboardServices = OnboardServicesInfo(
-            bar: isIntercites ? nil : BarAttendanceInfo(level: .low, waitingMinutes: 2, coachNumber: 4),
+            bar: isTGV ? BarAttendanceInfo(level: .low, waitingMinutes: 2, coachNumber: demoDoubleConsist ? 14 : 4) : nil,
+            barMenu: isTGV ? [
+                BarMenuItem(id: "m1", name: "Expresso Illy", priceEur: 3.10, available: true, category: "Boissons"),
+                BarMenuItem(id: "m2", name: "Croque-Monsieur", priceEur: 6.90, available: true, category: "Chaud"),
+                BarMenuItem(id: "m3", name: "Formule Bistro", priceEur: 12.50, available: true, category: "Menus"),
+                BarMenuItem(id: "m4", name: "Sandwich Jambon-Beurre", priceEur: 5.80, available: false, category: "Froid"),
+                BarMenuItem(id: "m5", name: "Eau minérale 50 cl", priceEur: 2.90, available: true, category: "Boissons")
+            ] : [],
             trolley: isIntercites ? FoodTrolleyInfo(coachNumber: ((demoTick / 3) % 6) + 1, direction: "forward") : nil,
             weather: DestinationWeather(temperatureC: isIntercites ? 14 : 17, symbolName: isIntercites ? "cloud.sun.fill" : "sun.max.fill"),
             nearbyPOI: NearbyPOI(name: isIntercites ? "Canal de Garonne" : "Vallée du Rhône", category: "landscape")

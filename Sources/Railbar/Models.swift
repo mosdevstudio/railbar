@@ -631,14 +631,90 @@ struct NearbyPOI: Sendable, Equatable {
     }
 }
 
+struct BarMenuItem: Identifiable, Sendable, Equatable {
+    let id: String
+    let name: String
+    let priceEur: Double?
+    let available: Bool
+    let category: String?
+
+    var formattedPrice: String? {
+        guard let priceEur, priceEur > 0 else { return nil }
+        return String(format: "%.2f €", priceEur).replacingOccurrences(of: ".", with: ",")
+    }
+
+    static func parse(from data: Data) -> [BarMenuItem] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        var rawItems: [[String: Any]] = []
+
+        if let arr = root as? [[String: Any]] {
+            rawItems = arr
+        } else if let dict = root as? [String: Any] {
+            for key in ["products", "items", "menu", "data"] {
+                if let arr = dict[key] as? [[String: Any]] {
+                    rawItems = arr
+                    break
+                }
+            }
+            if rawItems.isEmpty, let cats = dict["categories"] as? [[String: Any]] {
+                for cat in cats {
+                    let catName = firstString(in: cat, keys: ["name", "label", "title"])
+                    for key in ["products", "items"] {
+                        if let arr = cat[key] as? [[String: Any]] {
+                            for var item in arr {
+                                if item["category"] == nil, let catName {
+                                    item["category"] = catName
+                                }
+                                rawItems.append(item)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var results: [BarMenuItem] = []
+        for (idx, item) in rawItems.enumerated() {
+            guard let rawName = firstString(in: item, keys: ["name", "label", "title"]) else { continue }
+            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+
+            var price = firstDouble(in: item, keys: ["price", "priceEur", "amount"])
+            if let p = price, p > 100 {
+                // Convert cents (e.g. 390 -> 3.90 €)
+                price = p / 100.0
+            }
+
+            let available: Bool
+            if let flag = item["available"] as? Bool {
+                available = flag
+            } else if let flag = item["inStock"] as? Bool {
+                available = flag
+            } else if let soldOut = item["soldOut"] as? Bool {
+                available = !soldOut
+            } else if let stock = firstInt(in: item, keys: ["stock", "quantity"]) {
+                available = stock > 0
+            } else {
+                available = true
+            }
+
+            let category = firstString(in: item, keys: ["category", "type"])
+            let id = firstString(in: item, keys: ["id", "sku", "code"]) ?? "\(idx)-\(name)"
+            results.append(BarMenuItem(id: id, name: name, priceEur: price, available: available, category: category))
+        }
+        return Array(results.prefix(24))
+    }
+}
+
 struct OnboardServicesInfo: Sendable, Equatable {
     var bar: BarAttendanceInfo?
+    var barMenu: [BarMenuItem] = []
     var trolley: FoodTrolleyInfo?
     var weather: DestinationWeather?
     var nearbyPOI: NearbyPOI?
 
     var hasAnyServiceCard: Bool {
-        bar != nil || trolley != nil || nearbyPOI != nil
+        bar != nil || !barMenu.isEmpty || trolley != nil || nearbyPOI != nil
     }
 }
 

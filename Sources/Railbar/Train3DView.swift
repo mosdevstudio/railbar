@@ -82,7 +82,15 @@ struct Train3DView: NSViewRepresentable {
     let barCoachNumber: Int?
     let trolleyCoachNumber: Int?
 
+    private var isDoubleConsist: Bool {
+        (portalKind == .tgv || portalKind == .ouigo)
+            && ((coachNumber ?? 0) >= 11 || (barCoachNumber ?? 0) >= 11)
+    }
+
     private var spec: RollingStockSpec {
+        if isDoubleConsist {
+            return RollingStockSpec.forKind(portalKind, minCoaches: 8)
+        }
         let highest = max(coachNumber ?? 0, max(barCoachNumber ?? 0, trolleyCoachNumber ?? 0))
         return RollingStockSpec.forKind(portalKind, minCoaches: highest)
     }
@@ -104,6 +112,7 @@ struct Train3DView: NSViewRepresentable {
             in: view,
             portalKind: portalKind,
             spec: spec,
+            isDoubleConsist: isDoubleConsist,
             coachNumber: coachNumber,
             seatNumber: seatNumber,
             barCoachNumber: barCoachNumber,
@@ -122,12 +131,15 @@ struct Train3DView: NSViewRepresentable {
 
     func updateNSView(_ nsView: SCNView, context: Context) {
         let currentSpec = spec
+        let currentDouble = isDoubleConsist
         if context.coordinator.currentPortalKind != portalKind
-            || context.coordinator.currentCoachCount != currentSpec.coachCount {
+            || context.coordinator.currentCoachCount != currentSpec.coachCount
+            || context.coordinator.currentIsDoubleConsist != currentDouble {
             context.coordinator.rebuildScene(
                 in: nsView,
                 portalKind: portalKind,
                 spec: currentSpec,
+                isDoubleConsist: currentDouble,
                 coachNumber: coachNumber,
                 seatNumber: seatNumber,
                 barCoachNumber: barCoachNumber,
@@ -140,7 +152,8 @@ struct Train3DView: NSViewRepresentable {
                 seatNumber: seatNumber,
                 barCoachNumber: barCoachNumber,
                 trolleyCoachNumber: trolleyCoachNumber,
-                spec: currentSpec
+                spec: currentSpec,
+                isDoubleConsist: currentDouble
             )
             context.coordinator.updateSpeed(speedKmh: speedKmh)
         }
@@ -148,7 +161,11 @@ struct Train3DView: NSViewRepresentable {
 
     // MARK: - Scene Builder
 
-    fileprivate static func buildScene(spec: RollingStockSpec, coordinator: Coordinator) -> SCNScene {
+    fileprivate static func buildScene(
+        spec: RollingStockSpec,
+        isDoubleConsist: Bool,
+        coordinator: Coordinator
+    ) -> SCNScene {
         let scene = SCNScene()
         scene.background.contents = NSColor.clear
 
@@ -161,10 +178,10 @@ struct Train3DView: NSViewRepresentable {
         let camera = SCNCamera()
         camera.fieldOfView = 27
         camera.zNear = 0.05
-        camera.zFar = 120
+        camera.zFar = 140
         camera.wantsHDR = false // Prevents blown-out white clipping on dark popover
         cameraNode.camera = camera
-        let dist: CGFloat = spec.isDuplex ? 9.2 : 7.4
+        let dist: CGFloat = isDoubleConsist ? 10.6 : (spec.isDuplex ? 9.2 : 7.4)
         cameraNode.position = SCNVector3(0, 0, dist)
         cameraPivot.addChildNode(cameraNode)
         scene.rootNode.addChildNode(cameraPivot)
@@ -203,39 +220,46 @@ struct Train3DView: NSViewRepresentable {
         coordinator.catenaryStrip = trackGroup.childNode(withName: "catenaryMasts", recursively: true)
         coordinator.speedLinesStrip = trackGroup.childNode(withName: "speedLines", recursively: true)
 
-        // Consist at real SNCF proportions
+        // Consist at real SNCF proportions (single set or coupled UM double TGV)
         let trainNode = SCNNode()
-        let totalCoachesLen = CGFloat(spec.coachCount) * spec.coachLength
-            + CGFloat(spec.coachCount - 1) * spec.gangwayGap
-        let startX = -totalCoachesLen / 2.0
-
-        // Rear power car
-        let rearCar = buildPowerCar(spec: spec, pointingRight: false)
-        rearCar.position = SCNVector3(startX - spec.gangwayGap - spec.noseLength / 2.0, 0.08, 0)
-        trainNode.addChildNode(rearCar)
-        trainNode.addChildNode(buildGangway(at: startX - spec.gangwayGap / 2.0, spec: spec))
-
-        // Front power car
-        let frontCar = buildPowerCar(spec: spec, pointingRight: true)
-        frontCar.position = SCNVector3(startX + totalCoachesLen + spec.gangwayGap + spec.noseLength / 2.0, 0.08, 0)
-        trainNode.addChildNode(frontCar)
-        trainNode.addChildNode(buildGangway(at: startX + totalCoachesLen + spec.gangwayGap / 2.0, spec: spec))
-
-        // Passenger coaches (1 ... N)
         coordinator.coachNodes.removeAll()
-        for i in 0..<spec.coachCount {
-            let num = i + 1
-            let x = startX + CGFloat(i) * (spec.coachLength + spec.gangwayGap) + spec.coachLength / 2.0
-            let coach = buildCoach(number: num, spec: spec)
-            coach.position = SCNVector3(x, 0.08, 0)
-            trainNode.addChildNode(coach)
-            coordinator.coachNodes[num] = coach
 
-            if i < spec.coachCount - 1 {
-                let gapX = x + spec.coachLength / 2.0 + spec.gangwayGap / 2.0
-                trainNode.addChildNode(buildGangway(at: gapX, spec: spec))
-                trainNode.addChildNode(buildBogie(atX: gapX, y: 0.06))
-            }
+        if isDoubleConsist {
+            let coachesLen = CGFloat(spec.coachCount) * spec.coachLength
+                + CGFloat(spec.coachCount - 1) * spec.gangwayGap
+            let fullSetLen = coachesLen + 2 * (spec.noseLength + spec.gangwayGap)
+            let couplerGap: CGFloat = 0.14
+            let halfOffset = (fullSetLen + couplerGap) / 2.0
+
+            // Set 1 (coaches 1...8) and Set 2 (coaches 11...18) coupled nose-to-nose
+            addTrainSet(
+                to: trainNode,
+                spec: spec,
+                coachNumbers: Array(1...spec.coachCount),
+                centerX: -halfOffset,
+                coordinator: coordinator
+            )
+            addTrainSet(
+                to: trainNode,
+                spec: spec,
+                coachNumbers: Array(11...(10 + spec.coachCount)),
+                centerX: halfOffset,
+                coordinator: coordinator
+            )
+
+            // Scharfenberg coupler bar between the two center power-car noses
+            let coupler = SCNNode(geometry: SCNBox(width: couplerGap + 0.12, height: 0.055, length: 0.08, chamferRadius: 0.01))
+            coupler.geometry?.firstMaterial = satinMaterial(color: NSColor(calibratedWhite: 0.22, alpha: 1), shininess: 0.4)
+            coupler.position = SCNVector3(0, 0.17, 0)
+            trainNode.addChildNode(coupler)
+        } else {
+            addTrainSet(
+                to: trainNode,
+                spec: spec,
+                coachNumbers: Array(1...spec.coachCount),
+                centerX: 0,
+                coordinator: coordinator
+            )
         }
 
         let marker = buildSeatBeacon(accent: spec.accentColor)
@@ -246,7 +270,7 @@ struct Train3DView: NSViewRepresentable {
         let barBeacon = buildServiceBadge(
             symbolName: "cup.and.saucer.fill",
             label: "BAR",
-            color: NSColor(calibratedRed: 0.92, green: 0.25, blue: 0.48, alpha: 1)
+            color: NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1) // Warm amber gold
         )
         barBeacon.isHidden = true
         trainNode.addChildNode(barBeacon)
@@ -263,6 +287,45 @@ struct Train3DView: NSViewRepresentable {
 
         scene.rootNode.addChildNode(trainNode)
         return scene
+    }
+
+    private static func addTrainSet(
+        to parent: SCNNode,
+        spec: RollingStockSpec,
+        coachNumbers: [Int],
+        centerX: CGFloat,
+        coordinator: Coordinator
+    ) {
+        let count = coachNumbers.count
+        let totalCoachesLen = CGFloat(count) * spec.coachLength
+            + CGFloat(max(0, count - 1)) * spec.gangwayGap
+        let startX = centerX - totalCoachesLen / 2.0
+
+        // Rear power car
+        let rearCar = buildPowerCar(spec: spec, pointingRight: false)
+        rearCar.position = SCNVector3(startX - spec.gangwayGap - spec.noseLength / 2.0, 0.08, 0)
+        parent.addChildNode(rearCar)
+        parent.addChildNode(buildGangway(at: startX - spec.gangwayGap / 2.0, spec: spec))
+
+        // Front power car
+        let frontCar = buildPowerCar(spec: spec, pointingRight: true)
+        frontCar.position = SCNVector3(startX + totalCoachesLen + spec.gangwayGap + spec.noseLength / 2.0, 0.08, 0)
+        parent.addChildNode(frontCar)
+        parent.addChildNode(buildGangway(at: startX + totalCoachesLen + spec.gangwayGap / 2.0, spec: spec))
+
+        for (i, num) in coachNumbers.enumerated() {
+            let x = startX + CGFloat(i) * (spec.coachLength + spec.gangwayGap) + spec.coachLength / 2.0
+            let coach = buildCoach(number: num, spec: spec)
+            coach.position = SCNVector3(x, 0.08, 0)
+            parent.addChildNode(coach)
+            coordinator.coachNodes[num] = coach
+
+            if i < count - 1 {
+                let gapX = x + spec.coachLength / 2.0 + spec.gangwayGap / 2.0
+                parent.addChildNode(buildGangway(at: gapX, spec: spec))
+                parent.addChildNode(buildBogie(atX: gapX, y: 0.06))
+            }
+        }
     }
 
     // MARK: - Power Car (Crisp Aerodynamic Profile + Visible Windshield)
@@ -578,17 +641,41 @@ struct Train3DView: NSViewRepresentable {
 
     private static func buildSeatBeacon(accent: NSColor) -> SCNNode {
         let group = SCNNode()
-        let pin = SCNNode(geometry: SCNCone(topRadius: 0.075, bottomRadius: 0.0, height: 0.16))
+
+        // Sleek downward pointer with clear breathing room below the "VOUS" / "YOU" badge
+        let pin = SCNNode(geometry: SCNCone(topRadius: 0.11, bottomRadius: 0.0, height: 0.22))
         let mat = SCNMaterial()
         mat.lightingModel = .blinn
         mat.diffuse.contents = accent
-        mat.emission.contents = accent.withAlphaComponent(0.35)
+        mat.emission.contents = accent.withAlphaComponent(0.55)
         pin.geometry?.firstMaterial = mat
+        pin.position = SCNVector3(0, 0.06, 0)
         group.addChildNode(pin)
 
-        let up = SCNAction.moveBy(x: 0, y: 0.07, z: 0, duration: 0.9)
+        // Crisp "VOUS" / "YOU" pill badge floating above the arrow with a clean gap
+        let labelText = L10n.isFrench ? "VOUS" : "YOU"
+        let badgeImage = renderBadgeImage(symbolName: nil, label: labelText, color: accent)
+        let aspect = badgeImage.size.width / max(badgeImage.size.height, 1)
+        let planeHeight: CGFloat = 0.36
+        let plane = SCNPlane(width: planeHeight * aspect, height: planeHeight)
+        let badgeMat = SCNMaterial()
+        badgeMat.lightingModel = .constant
+        badgeMat.diffuse.contents = badgeImage
+        badgeMat.isDoubleSided = true
+        badgeMat.writesToDepthBuffer = false
+        plane.firstMaterial = badgeMat
+
+        let badgeNode = SCNNode(geometry: plane)
+        badgeNode.position = SCNVector3(0, 0.48, 0)
+        let billboard = SCNBillboardConstraint()
+        billboard.freeAxes = .all
+        badgeNode.constraints = [billboard]
+        group.addChildNode(badgeNode)
+
+        let up = SCNAction.moveBy(x: 0, y: 0.07, z: 0, duration: 0.85)
         up.timingMode = .easeInEaseOut
         pin.runAction(.repeatForever(.sequence([up, up.reversed()])))
+        badgeNode.runAction(.repeatForever(.sequence([up, up.reversed()])))
         return group
     }
 
@@ -596,18 +683,18 @@ struct Train3DView: NSViewRepresentable {
         let group = SCNNode()
 
         // Thin stem pointing cleanly to the coach roof
-        let stem = SCNNode(geometry: SCNCylinder(radius: 0.012, height: 0.18))
+        let stem = SCNNode(geometry: SCNCylinder(radius: 0.015, height: 0.22))
         let stemMat = SCNMaterial()
         stemMat.lightingModel = .constant
-        stemMat.diffuse.contents = color.withAlphaComponent(0.75)
+        stemMat.diffuse.contents = color.withAlphaComponent(0.82)
         stem.geometry?.firstMaterial = stemMat
-        stem.position = SCNVector3(0, -0.02, 0)
+        stem.position = SCNVector3(0, 0.0, 0)
         group.addChildNode(stem)
 
-        // Crisp high-DPI pill badge (icon + label) that always faces the camera
+        // Larger, bold high-DPI pill badge (icon + label) that always faces the camera
         let badgeImage = renderBadgeImage(symbolName: symbolName, label: label, color: color)
         let aspect = badgeImage.size.width / max(badgeImage.size.height, 1)
-        let planeHeight: CGFloat = 0.26
+        let planeHeight: CGFloat = 0.42
         let plane = SCNPlane(width: planeHeight * aspect, height: planeHeight)
         let mat = SCNMaterial()
         mat.lightingModel = .constant
@@ -617,50 +704,53 @@ struct Train3DView: NSViewRepresentable {
         plane.firstMaterial = mat
 
         let badgeNode = SCNNode(geometry: plane)
-        badgeNode.position = SCNVector3(0, 0.20, 0)
+        badgeNode.position = SCNVector3(0, 0.29, 0)
         let billboard = SCNBillboardConstraint()
         billboard.freeAxes = .all
         badgeNode.constraints = [billboard]
         group.addChildNode(badgeNode)
 
-        let up = SCNAction.moveBy(x: 0, y: 0.04, z: 0, duration: 1.1)
+        let up = SCNAction.moveBy(x: 0, y: 0.045, z: 0, duration: 1.1)
         up.timingMode = .easeInEaseOut
         badgeNode.runAction(.repeatForever(.sequence([up, up.reversed()])))
 
         return group
     }
 
-    private static func renderBadgeImage(symbolName: String, label: String, color: NSColor) -> NSImage {
-        let font = NSFont.systemFont(ofSize: 22, weight: .bold)
+    private static func renderBadgeImage(symbolName: String?, label: String, color: NSColor) -> NSImage {
+        let font = NSFont.systemFont(ofSize: 30, weight: .heavy)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: NSColor.white
         ]
         let textSize = (label as NSString).size(withAttributes: attrs)
-        let iconSize: CGFloat = 22
-        let padX: CGFloat = 18
-        let gap: CGFloat = 8
+        let hasIcon = (symbolName != nil)
+        let iconSize: CGFloat = hasIcon ? 28 : 0
+        let padX: CGFloat = 22
+        let gap: CGFloat = hasIcon ? 10 : 0
         let width = ceil(padX * 2 + iconSize + gap + textSize.width)
-        let height: CGFloat = 44
+        let height: CGFloat = 56
 
         let image = NSImage(size: NSSize(width: width, height: height))
         image.lockFocus()
 
-        let rect = NSRect(x: 1, y: 1, width: width - 2, height: height - 2)
+        let rect = NSRect(x: 1.5, y: 1.5, width: width - 3, height: height - 3)
         let path = NSBezierPath(roundedRect: rect, xRadius: height / 2, yRadius: height / 2)
-        color.withAlphaComponent(0.92).setFill()
+        color.withAlphaComponent(0.95).setFill()
         path.fill()
 
-        NSColor.white.withAlphaComponent(0.35).setStroke()
-        path.lineWidth = 2
+        NSColor.white.withAlphaComponent(0.45).setStroke()
+        path.lineWidth = 2.5
         path.stroke()
 
-        let symConfig = NSImage.SymbolConfiguration(pointSize: 20, weight: .bold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
-        if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: label)?
-            .withSymbolConfiguration(symConfig) {
-            let symRect = NSRect(x: padX, y: (height - iconSize) / 2, width: iconSize, height: iconSize)
-            sym.draw(in: symRect)
+        if let symbolName {
+            let symConfig = NSImage.SymbolConfiguration(pointSize: 26, weight: .bold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [.white]))
+            if let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: label)?
+                .withSymbolConfiguration(symConfig) {
+                let symRect = NSRect(x: padX, y: (height - iconSize) / 2, width: iconSize, height: iconSize)
+                sym.draw(in: symRect)
+            }
         }
 
         let textRect = NSRect(
@@ -721,6 +811,7 @@ struct Train3DView: NSViewRepresentable {
 
         var currentPortalKind: SNCFPortalKind?
         var currentCoachCount: Int = 0
+        var currentIsDoubleConsist: Bool = false
         private var currentSpeedKmh: Int = -1
         private var yaw: CGFloat = 0.34
         private var pitch: CGFloat = -0.30
@@ -729,6 +820,7 @@ struct Train3DView: NSViewRepresentable {
             in view: SCNView,
             portalKind: SNCFPortalKind,
             spec: RollingStockSpec,
+            isDoubleConsist: Bool,
             coachNumber: Int?,
             seatNumber: String?,
             barCoachNumber: Int?,
@@ -737,15 +829,17 @@ struct Train3DView: NSViewRepresentable {
         ) {
             currentPortalKind = portalKind
             currentCoachCount = spec.coachCount
+            currentIsDoubleConsist = isDoubleConsist
             currentSpeedKmh = -1
 
-            view.scene = Train3DView.buildScene(spec: spec, coordinator: self)
+            view.scene = Train3DView.buildScene(spec: spec, isDoubleConsist: isDoubleConsist, coordinator: self)
             updateMarkers(
                 coachNumber: coachNumber,
                 seatNumber: seatNumber,
                 barCoachNumber: barCoachNumber,
                 trolleyCoachNumber: trolleyCoachNumber,
                 spec: spec,
+                isDoubleConsist: isDoubleConsist,
                 animated: false
             )
             updateSpeed(speedKmh: speedKmh)
@@ -767,13 +861,14 @@ struct Train3DView: NSViewRepresentable {
             barCoachNumber: Int?,
             trolleyCoachNumber: Int?,
             spec: RollingStockSpec,
+            isDoubleConsist: Bool,
             animated: Bool = true
         ) {
             SCNTransaction.begin()
             SCNTransaction.animationDuration = animated ? 0.45 : 0.0
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
 
-            let barColor = NSColor(calibratedRed: 0.82, green: 0.16, blue: 0.42, alpha: 1)
+            let barColor = NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1)
 
             for (number, node) in coachNodes {
                 let isSelected = (coachNumber != nil && number == coachNumber)
@@ -808,7 +903,8 @@ struct Train3DView: NSViewRepresentable {
                 }
             }
 
-            // Passenger seat beacon
+            // Passenger seat beacon ("VOUS" / "YOU")
+            var seatX: CGFloat?
             if let coachNumber, let target = coachNodes[coachNumber] {
                 if let marker = markerNode {
                     marker.isHidden = false
@@ -824,27 +920,42 @@ struct Train3DView: NSViewRepresentable {
                               let num = Int(raw.filter(\.isNumber)) else { return 0 }
                         return (num % 2 == 0) ? 0.09 : -0.09
                     }()
-                    marker.position = SCNVector3(target.position.x + seatOffsetX, spec.height + 0.28, seatOffsetZ)
+                    let xPos = target.position.x + seatOffsetX
+                    seatX = xPos
+                    marker.position = SCNVector3(xPos, spec.height + 0.24, seatOffsetZ)
                 }
-                cameraPivot?.position = SCNVector3(target.position.x * 0.55, 0.28, 0)
+                cameraPivot?.position = SCNVector3(
+                    isDoubleConsist ? target.position.x * 0.72 : target.position.x * 0.55,
+                    0.28,
+                    0
+                )
             } else {
                 markerNode?.isHidden = true
                 cameraPivot?.position = SCNVector3(0, 0.28, 0)
             }
 
-            // Bar car beacon
+            // Bar car beacon ("BAR") — elevates smoothly if close to passenger badge
+            var barX: CGFloat?
             if let barCoach = barCoachNumber, let target = coachNodes[barCoach], barCoach != coachNumber {
+                let xPos = target.position.x
+                barX = xPos
+                let nearSeat = seatX.map { abs($0 - xPos) < 2.0 } ?? false
+                let yPos = spec.height + (nearSeat ? 0.72 : 0.24)
                 barMarkerNode?.isHidden = false
-                barMarkerNode?.position = SCNVector3(target.position.x, spec.height + 0.24, 0)
+                barMarkerNode?.position = SCNVector3(xPos, yPos, 0)
             } else {
                 barMarkerNode?.isHidden = true
             }
 
-            // Live food trolley beacon (glides smoothly from coach to coach as it moves through the train)
+            // Live food trolley beacon ("CHARIOT" / "TROLLEY") — elevates automatically when passing near "VOUS" or "BAR"
             if let trolleyCoach = trolleyCoachNumber, let target = coachNodes[trolleyCoach] {
-                let offsetX: CGFloat = (trolleyCoach == coachNumber) ? 0.34 : 0
+                let offsetX: CGFloat = (trolleyCoach == coachNumber) ? 0.36 : 0
+                let xPos = target.position.x + offsetX
+                let nearSeat = seatX.map { abs($0 - xPos) < 2.2 } ?? false
+                let nearBar = barX.map { abs($0 - xPos) < 2.2 } ?? false
+                let yPos = spec.height + ((nearSeat || nearBar) ? 0.74 : 0.24)
                 trolleyMarkerNode?.isHidden = false
-                trolleyMarkerNode?.position = SCNVector3(target.position.x + offsetX, spec.height + 0.24, 0)
+                trolleyMarkerNode?.position = SCNVector3(xPos, yPos, 0)
             } else {
                 trolleyMarkerNode?.isHidden = true
             }

@@ -122,12 +122,20 @@ enum L10n {
         tr("Votre \(train) arrive dans \(minutes) min.", "Your \(train) arrives in \(minutes) min.")
     }
 
-    // Updates
+    // Updates & feedback
     static var checkUpdatesMenu: String { tr("Vérifier les mises à jour…", "Check for updates…") }
+    static var feedbackMenu: String { tr("Signaler un bug / Suggestion…", "Report a bug / Suggestion…") }
     static func updateAvailable(_ version: String) -> String {
         tr("v\(version) disponible", "v\(version) available")
     }
     static var updateButton: String { tr("METTRE À JOUR", "UPDATE") }
+
+    // Bar menu & stock
+    static var barMenuTitle: String { tr("Carte du bar", "Bar menu") }
+    static var soldOut: String { tr("Épuisé", "Sold out") }
+    static func barAvailableCount(_ available: Int, _ total: Int) -> String {
+        tr("\(available)/\(total) dispo", "\(available)/\(total) avail.")
+    }
 
     // Odometers & timeline
     static var departure: String { tr("Départ", "Departure") }

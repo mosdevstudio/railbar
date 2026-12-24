@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to Railbar are documented in this file.
+
+## [1.2.0] - 2026-12-24
+
+### Added
+- **Coupled double TGV 3D view (Unité Multiple)**: automatically renders two 8-coach TGV sets coupled nose-to-nose with a central Scharfenberg coupler whenever coach `11–18` is detected (bar car automatically placed in coach `14` on the second set or `4` on the first).
+- **Clear 3D coach badges**: floating `YOU` / `VOUS` pill above the seat arrow, distinct amber-gold `BAR` badge (TGV INOUI), and emerald `TROLLEY` / `CHARIOT` badge (Intercités) with automatic vertical anti-overlap as the trolley moves through the train.
+- **Expandable Bar menu & stock availability**: reads onboard bar catalog (`bar/menu` / `bar/products`) on TGV INOUI and displays available count, prices, and sold-out indicators inside the Stats tab.
+- **Custom monochrome menu bar icon**: dedicated vector template icon matching Railbar's high-speed train silhouette (solid when a train is active, outline when idle).
+- **Travel class pill badge**: displays `1st cl.` / `2nd cl.` as a dedicated capsule badge next to coach and seat (hidden on single-class OUIGO trains).
+- **Bug report & feature request workflow**: structured GitHub Issue templates (`.github/ISSUE_TEMPLATE/`) and a direct *Report a bug / Suggestion…* action in the app settings menu.
+
+### Improved
+- **Offline live France rail map**: added Metropolitan France & Corsica coastline silhouette on an opaque dark backdrop, non-overlapping city labels, live GPS coordinates readout, and exact traveled-path trimming so the glowing line always stays flush on the rail corridor.
+- **Zero-bounce tab switching**: locked the bottom Stops / Connections / Stats drawer to a fixed scrollable height so switching tabs never resizes or bounces the popover.
+- **Reliable `3D | Map` toggle**: moved the mode switcher below the SceneKit viewport so 3D rotation gestures never intercept clicks on the map button.
+- **Terminus click behavior**: clicking the final stop switches cleanly to *Full route* without clearing your personal stop or hiding the *My trip / Full route* toggle.
+- **OUIGO accuracy**: stopped querying bar endpoints on OUIGO portals and removed class/bar assumptions for OUIGO trains.
+
+## [1.1.0] - 2026-12-24
+
+### Added
+- **Offline live rail map** (`3D | Map` toggle) using `/train/graph` GeoJSON or station coordinates.
+- **Wi-Fi coverage radar** with upcoming weak-signal warning (`/train/coverage`).
+- **Onboard services**: bar car attendance (`/bar/attendance`), Intercités food trolley position (`/food/trolley/position`), destination weather (`/weather/{code}`), and nearby landmarks (`/poi`).
+- **3-tab drawer**: Stops timeline, destination trainboard connections (`/information/trainboard/{code}`), and live trip stats (max speed, average speed, altitude, connected devices).
+- **Notifications & system integration**: 10-minute arrival alert (`UNUserNotificationCenter`), Launch at Login (`SMAppService`), automatic GitHub Releases update check, and Homebrew Cask (`Casks/railbar.rb`).
+
+## [1.0.0] - 2026-12-23
+
+### Added
+- Initial public release of Railbar for macOS 14+ (Universal `arm64` + `x86_64`, zero external dependencies).
+- Real-time SNCF onboard Wi-Fi tracking (`wifi.sncf`, `wifi.intercites.sncf`, `ouifi.sncf`) with VPN-safe local DNS fallback on `en0`.
+- Off-Wi-Fi hybrid mode using Apple Calendar (`EventKit`) and public SNCF GTFS-RT Protobuf live delays (`transport.data.gouv.fr`).
+- Interactive real-scale 3D SceneKit train models (TGV Euroduplex, OUIGO Duplex, Intercités Coradia Liner).
+- Automatic French / English localization following macOS system language.

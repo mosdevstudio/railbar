@@ -1,0 +1,34 @@
+name: Bug report
+description: Report an issue onboard a train or off Wi-Fi
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: context
+    attributes:
+      label: Train / connection mode
+      options:
+        - TGV INOUI (wifi.sncf)
+        - OUIGO (ouifi.sncf)
+        - Intercités (wifi.intercites.sncf)
+        - Off train Wi-Fi (Apple Calendar + GTFS-RT)
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Railbar & macOS version
+      placeholder: "e.g. Railbar 1.2.0, macOS 15.3 (Apple Silicon)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context (optional)
+      description: Train number, screenshots, or whether a VPN was active.

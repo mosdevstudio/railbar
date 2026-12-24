@@ -57,7 +57,8 @@ actor UpdateChecker {
         let htmlURLString = (root["html_url"] as? String) ?? "https://github.com/mosdevstudio/railbar/releases/latest"
         guard let releaseURL = URL(string: htmlURLString),
               releaseURL.scheme == "https",
-              releaseURL.host == "github.com" else {
+              releaseURL.host == "github.com",
+              releaseURL.path.hasPrefix("/mosdevstudio/railbar/") else {
             return nil
         }
 
@@ -69,7 +70,8 @@ actor UpdateChecker {
                    let raw = asset["browser_download_url"] as? String,
                    let url = URL(string: raw),
                    url.scheme == "https",
-                   url.host == "github.com" {
+                   url.host == "github.com",
+                   url.path.hasPrefix("/mosdevstudio/railbar/") {
                     dmgURL = url
                     break
                 }

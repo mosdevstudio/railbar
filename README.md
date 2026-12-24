@@ -1,26 +1,16 @@
 <p align="center">
-  <img src="Resources/logo.png" width="88" alt="Railbar" />
-</p>
-
-<h1 align="center">Railbar</h1>
-
-<p align="center">
-  Track your SNCF train in real time from the macOS menu bar.
+  <img src="docs/banner.jpg" width="100%" alt="Railbar — Live SNCF train telemetry in your macOS menu bar" />
 </p>
 
 <p align="center">
   <strong>English</strong> · <a href="README.fr.md">Français</a>
-</p>
-
-<p align="center">
-  <img src="docs/preview-tgv.png" width="320" alt="Railbar — TGV INOUI" />
-  &nbsp;&nbsp;
-  <img src="docs/preview-intercites.png" width="320" alt="Railbar — Intercités" />
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  Screenshots: <a href="docs/preview-tgv.png">TGV INOUI</a> · <a href="docs/preview-intercites.png">Intercités</a>
 </p>
 
 ---
 
-Native macOS app built with Swift, SwiftUI, and SceneKit. Zero external dependencies, Universal binary (`arm64` + `x86_64`).
+**Railbar** tracks your **TGV INOUI**, **OUIGO**, and **Intercités** trains live from the macOS menu bar with an interactive **real-scale 3D train view**, an **offline France rail map**, **Apple Calendar** seat sync, and **off-Wi-Fi GTFS-RT** live delays. Native macOS 14+ app built with Swift, SwiftUI, and SceneKit — zero external dependencies, Universal binary (`arm64` + `x86_64`).
 
 Heavily inspired by [derhuerst/sncf-wifi-portal-client](https://github.com/derhuerst/sncf-wifi-portal-client).
 
@@ -30,6 +20,7 @@ Heavily inspired by [derhuerst/sncf-wifi-portal-client](https://github.com/derhu
 
 ```bash
 brew tap mosdevstudio/railbar https://github.com/mosdevstudio/railbar
+brew trust mosdevstudio/railbar
 brew install --cask railbar
 ```
 
@@ -39,13 +30,14 @@ brew install --cask railbar
 2. Open the `.dmg` and drag **Railbar.app** to **Applications**.
 3. On first launch (unsigned without a paid Apple Developer certificate), open *System Settings → Privacy & Security → Open Anyway* (or run `xattr -dr com.apple.quarantine /Applications/Railbar.app`).
 
-## How it works
+## Features
 
-- **Onboard SNCF Wi-Fi** (`wifi.sncf`, `wifi.intercites.sncf`, `ouifi.sncf`): live GPS speed, remaining distance, full stop timeline, and journey progress. Works even with a VPN active (local DNS fallback on `en0`).
-- **Off train Wi-Fi (4G/5G, TER, trains without Wi-Fi)**: detects your active trip from Apple Calendar (`EventKit`) and pulls live delays from the public SNCF GTFS-RT feed (`transport.data.gouv.fr`, no API key required).
-- **Merged delays**: GTFS-RT delays are also merged while on train Wi-Fi when the onboard router lags behind live traffic data.
-- **Apple Calendar**: automatically extracts coach, seat, class, and destination stop (*My trip / Full route* toggle).
-- **Unobtrusive**: only appears in the menu bar when a train is active.
+- **Real-scale 3D train view**: interactive SceneKit models for TGV INOUI, OUIGO, and Intercités — including **coupled double TGV sets (coaches 11–18)**, `YOU` seat marker, `BAR` car marker (TGV), and live `TROLLEY` position (Intercités).
+- **Offline live rail map**: dark telemetry map of France with live GPS beacon, rail corridor, and city labels — works 100% offline on train Wi-Fi.
+- **Onboard Wi-Fi & services** (`wifi.sncf`, `wifi.intercites.sncf`, `ouifi.sncf`): live GPS speed, Wi-Fi coverage radar, destination weather, bar waiting time & expandable menu with stock availability, nearby landmarks, destination trainboard connections, and trip stats. Works even with a VPN active (local DNS fallback on `en0`).
+- **Off train Wi-Fi (4G/5G, TER, trains without Wi-Fi)**: detects your active trip from Apple Calendar (`EventKit`) and pulls live delays from the public SNCF GTFS-RT feed (`transport.data.gouv.fr`, no API key required). GTFS-RT delays are also merged while onboard when the train router lags behind.
+- **Apple Calendar & smart alerts**: automatically extracts coach, seat, class badge, and destination stop (*My trip / Full route* toggle), sends a 10-minute arrival alert, supports Launch at Login, and checks GitHub Releases for updates.
+- **Unobtrusive**: custom monochrome menu bar icon that only appears when a train is active.
 
 ## Build from source
 
@@ -61,7 +53,11 @@ swift test
 
 ## Privacy
 
-No data is sent to any third-party server. The only outbound requests go to the local train portal (`wifi.sncf` / `wifi.intercites.sncf` / `ouifi.sncf`) and the public `transport.data.gouv.fr` GTFS-RT feed. Apple Calendar access is strictly read-only and local.
+No personal data is sent to any third-party server. Outbound requests are strictly limited to the local train portal (`wifi.sncf` / `wifi.intercites.sncf` / `ouifi.sncf`), the public `transport.data.gouv.fr` GTFS-RT feed, and a read-only check on GitHub Releases for app updates. Apple Calendar access is strictly local and read-only.
+
+## Feedback & bugs
+
+Found a bug onboard or have a feature idea? Open an issue via [GitHub Issues](https://github.com/mosdevstudio/railbar/issues/new/choose).
 
 ## Support
 
@@ -69,4 +65,4 @@ Railbar is free and open source. If you find it useful on your train journeys, y
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE) and [CHANGELOG](CHANGELOG.md).
