@@ -210,11 +210,18 @@ struct RailbarTests {
 
         let tripIdBytes = Array("OCESN4665F1187_F:IC".utf8)
         let tripDesc = lenDelim(1, tripIdBytes)
-        let arrivalEvent = varint((1 << 3) | 0) + varint(300) // delay = 300s (5 min)
-        let stopTimeUpdate = lenDelim(2, arrivalEvent)
-        let tripUpdate = lenDelim(1, tripDesc) + lenDelim(2, stopTimeUpdate)
-        let entity = lenDelim(3, tripUpdate)
-        let feedMessage = lenDelim(2, entity)
+        let zeroArrival = varint((1 << 3) | 0) + varint(0)
+        let delayArrival = varint((1 << 3) | 0) + varint(300) // delay = 300s (5 min)
+
+        // Entity 1: same train ID with 0s delay; Entity 2: +300s at next stop followed by 0s recovery at terminus
+        let entity1 = lenDelim(3, lenDelim(1, tripDesc) + lenDelim(2, lenDelim(2, zeroArrival)))
+        let entity2 = lenDelim(
+            3,
+            lenDelim(1, tripDesc)
+                + lenDelim(2, lenDelim(2, delayArrival))
+                + lenDelim(2, lenDelim(2, zeroArrival))
+        )
+        let feedMessage = lenDelim(2, entity1) + lenDelim(2, entity2)
 
         let delay = GTFSRealtimeParser.delaySeconds(forTrainNumber: "4665", in: Data(feedMessage))
         #expect(delay == 300)

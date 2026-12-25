@@ -17,8 +17,8 @@ actor SNCFRealtimeFeed {
 
     init() {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 12
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 25
         self.session = URLSession(configuration: config)
     }
 
@@ -64,19 +64,24 @@ enum GTFSRealtimeParser {
     static func delaySeconds(forTrainNumber trainNumber: String, in data: Data) -> Int? {
         let bytes = [UInt8](data)
         var offset = 0
+        var bestDelay: Int?
 
         while offset < bytes.count {
             guard let (fieldNumber, wireType) = readTag(bytes, &offset) else { break }
             if fieldNumber == 2, wireType == 2 { // FeedMessage.entity (repeated FeedEntity)
                 guard let entityBytes = readLengthDelimited(bytes, &offset) else { break }
                 if let delay = parseFeedEntity(entityBytes, trainNumber: trainNumber) {
-                    return delay
+                    if let current = bestDelay {
+                        bestDelay = max(current, delay)
+                    } else {
+                        bestDelay = delay
+                    }
                 }
             } else {
                 guard skipField(bytes, &offset, wireType: wireType) else { break }
             }
         }
-        return nil
+        return bestDelay
     }
 
     private static func parseFeedEntity(_ bytes: ArraySlice<UInt8>, trainNumber: String) -> Int? {
@@ -110,12 +115,13 @@ enum GTFSRealtimeParser {
             } else if fieldNumber == 2, wireType == 2 { // TripUpdate.stop_time_update
                 guard let stuBytes = readLengthDelimited(bytes, &offset) else { break }
                 if matchedTrip, let delay = parseStopTimeUpdateDelay(stuBytes) {
-                    latestDelay = delay
+                    latestDelay = max(latestDelay ?? delay, delay)
                 }
             } else if fieldNumber == 5, wireType == 0 { // TripUpdate.delay (optional int32)
                 guard let val = readVarint(bytes, &offset) else { break }
                 if matchedTrip {
-                    latestDelay = Int(Int32(truncatingIfNeeded: val))
+                    let delay = Int(Int32(truncatingIfNeeded: val))
+                    latestDelay = max(latestDelay ?? delay, delay)
                 }
             } else {
                 guard skipField(bytes, &offset, wireType: wireType) else { break }
