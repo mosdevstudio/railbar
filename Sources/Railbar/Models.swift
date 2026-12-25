@@ -343,13 +343,29 @@ struct CoverageSummary: Sendable, Equatable {
         if let arr = obj as? [Any] {
             for item in arr { extractLevels(from: item, into: &levels) }
         } else if let dict = obj as? [String: Any] {
-            for key in ["quality", "level", "coverage", "signal", "value"] {
+            for key in ["quality", "level", "coverage", "signal", "value", "score", "networkQuality"] {
                 if let num = dict[key] as? NSNumber {
-                    levels.append(num.intValue)
+                    let raw = num.intValue
+                    levels.append(raw > 5 ? min(5, max(0, raw / 20)) : raw)
                     return
                 }
+                if let str = dict[key] as? String {
+                    let lower = str.lowercased()
+                    if let n = Int(lower) {
+                        levels.append(n > 5 ? min(5, max(0, n / 20)) : n)
+                        return
+                    } else if lower.contains("high") || lower.contains("good") || lower.contains("4g") || lower.contains("5g") {
+                        levels.append(5); return
+                    } else if lower.contains("med") || lower.contains("mod") || lower.contains("3g") {
+                        levels.append(3); return
+                    } else if lower.contains("low") || lower.contains("poor") || lower.contains("weak") || lower.contains("2g") {
+                        levels.append(1); return
+                    } else if lower.contains("none") || lower.contains("no_") || lower.contains("dead") || lower.contains("null") {
+                        levels.append(0); return
+                    }
+                }
             }
-            for key in ["data", "points", "coverage", "items", "segments"] {
+            for key in ["features", "properties", "data", "points", "coverage", "items", "segments"] {
                 if let sub = dict[key] { extractLevels(from: sub, into: &levels) }
             }
         }
@@ -579,26 +595,44 @@ struct DestinationWeather: Sendable, Equatable {
             ?? (root["data"] as? [String: Any])
             ?? root
 
-        let tempNum = firstDouble(in: dict, keys: ["temperature", "temp", "tempC"])
+        let nestedTemp: Double? = (dict["temperature"] as? [String: Any]).flatMap {
+            firstDouble(in: $0, keys: ["current", "value", "temp"])
+        }
+        let tempNum = nestedTemp ?? firstDouble(in: dict, keys: ["temperature", "temp", "tempC"])
         guard let tempNum, tempNum > -60 && tempNum < 60 else { return nil }
 
-        let cond = (firstString(in: dict, keys: ["condition", "weather", "icon", "description"]) ?? "").lowercased()
+        let iconCode = (firstString(in: dict, keys: ["weatherIcon", "icon"]) ?? "").lowercased()
+        let isNight = iconCode.hasSuffix("n")
+        let weatherId = firstInt(in: dict, keys: ["weatherId", "id"])
 
         let symbol: String
-        if cond.contains("storm") || cond.contains("orag") || cond.contains("thunder") {
-            symbol = "cloud.bolt.rain.fill"
-        } else if cond.contains("snow") || cond.contains("neig") {
-            symbol = "cloud.snow.fill"
-        } else if cond.contains("rain") || cond.contains("plui") || cond.contains("shower") {
-            symbol = "cloud.rain.fill"
-        } else if cond.contains("fog") || cond.contains("brouil") || cond.contains("mist") {
-            symbol = "cloud.fog.fill"
-        } else if cond.contains("partly") || cond.contains("éclairc") {
-            symbol = "cloud.sun.fill"
-        } else if cond.contains("cloud") || cond.contains("nuag") || cond.contains("overcast") {
-            symbol = "cloud.fill"
+        if let wid = weatherId {
+            switch wid {
+            case 200..<300: symbol = "cloud.bolt.rain.fill"
+            case 300..<600: symbol = "cloud.rain.fill"
+            case 600..<700: symbol = "cloud.snow.fill"
+            case 700..<800: symbol = "cloud.fog.fill"
+            case 800: symbol = isNight ? "moon.stars.fill" : "sun.max.fill"
+            case 801...802: symbol = isNight ? "cloud.moon.fill" : "cloud.sun.fill"
+            default: symbol = "cloud.fill"
+            }
         } else {
-            symbol = "sun.max.fill"
+            let cond = (firstString(in: dict, keys: ["condition", "weather", "icon", "description"]) ?? "").lowercased()
+            if cond.contains("storm") || cond.contains("orag") || cond.contains("thunder") {
+                symbol = "cloud.bolt.rain.fill"
+            } else if cond.contains("snow") || cond.contains("neig") {
+                symbol = "cloud.snow.fill"
+            } else if cond.contains("rain") || cond.contains("plui") || cond.contains("shower") {
+                symbol = "cloud.rain.fill"
+            } else if cond.contains("fog") || cond.contains("brouil") || cond.contains("mist") {
+                symbol = "cloud.fog.fill"
+            } else if cond.contains("partly") || cond.contains("éclairc") {
+                symbol = "cloud.sun.fill"
+            } else if cond.contains("cloud") || cond.contains("nuag") || cond.contains("overcast") {
+                symbol = "cloud.fill"
+            } else {
+                symbol = "sun.max.fill"
+            }
         }
 
         return DestinationWeather(temperatureC: Int(tempNum.rounded()), symbolName: symbol)
@@ -658,36 +692,54 @@ struct BarMenuItem: Identifiable, Sendable, Equatable {
         if let arr = root as? [[String: Any]] {
             rawItems = arr
         } else if let dict = root as? [String: Any] {
-            for key in ["products", "items", "menu", "data"] {
-                if let arr = dict[key] as? [[String: Any]] {
-                    rawItems = arr
-                    break
-                }
-            }
-            if rawItems.isEmpty, let cats = dict["categories"] as? [[String: Any]] {
-                for cat in cats {
-                    let catName = firstString(in: cat, keys: ["name", "label", "title"])
-                    for key in ["products", "items"] {
-                        if let arr = cat[key] as? [[String: Any]] {
-                            for var item in arr {
+            // 1. Nested category groups: products: [{ filter: "...", products: [...] }] or categories: [{ products: [...] }]
+            for groupKey in ["products", "categories"] {
+                if let groups = dict[groupKey] as? [[String: Any]] {
+                    for group in groups {
+                        if let nested = (group["products"] as? [[String: Any]]) ?? (group["items"] as? [[String: Any]]) {
+                            let catName = firstString(in: group, keys: ["filter", "name", "label", "title"])
+                            for var item in nested {
                                 if item["category"] == nil, let catName {
                                     item["category"] = catName
                                 }
                                 rawItems.append(item)
                             }
+                        } else if firstString(in: group, keys: ["name", "label", "title"]) != nil {
+                            rawItems.append(group)
                         }
                     }
                 }
             }
+            // 2. Flat product/menu lists fallback
+            for key in ["items", "menu", "filteredProducts", "filteredMenus", "menus", "data"] {
+                if let arr = dict[key] as? [[String: Any]], !arr.isEmpty {
+                    rawItems.append(contentsOf: arr)
+                }
+            }
         }
 
+        var seenNames = Set<String>()
         var results: [BarMenuItem] = []
         for (idx, item) in rawItems.enumerated() {
             guard let rawName = firstString(in: item, keys: ["name", "label", "title"]) else { continue }
-            let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = rawName
+                .replacingOccurrences(of: "\u{00A0}", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { continue }
 
+            let dedupKey = name.lowercased()
+            guard !seenNames.contains(dedupKey) else { continue }
+            seenNames.insert(dedupKey)
+
             var price = firstDouble(in: item, keys: ["price", "priceEur", "amount"])
+            if price == nil, let priceStr = firstString(in: item, keys: ["price", "priceEur", "amount"]) {
+                let normalized = priceStr
+                    .replacingOccurrences(of: ",", with: ".")
+                    .filter { $0.isNumber || $0 == "." }
+                if let parsed = Double(normalized), parsed > 0 {
+                    price = parsed
+                }
+            }
             if let p = price, p > 100 {
                 // Convert cents (e.g. 390 -> 3.90 €)
                 price = p / 100.0
@@ -700,17 +752,21 @@ struct BarMenuItem: Identifiable, Sendable, Equatable {
                 available = flag
             } else if let soldOut = item["soldOut"] as? Bool {
                 available = !soldOut
+            } else if let dispo = item["Disponibilité à la carte"] as? String {
+                available = dispo.uppercased() != "NON"
             } else if let stock = firstInt(in: item, keys: ["stock", "quantity"]) {
                 available = stock > 0
             } else {
                 available = true
             }
 
-            let category = firstString(in: item, keys: ["category", "type"])
-            let id = firstString(in: item, keys: ["id", "sku", "code"]) ?? "\(idx)-\(name)"
+            let category = firstString(in: item, keys: ["filter", "category", "type"])
+            let id = firstString(in: item, keys: ["id", "sku", "code"])
+                ?? (item["id"] as? NSNumber).map { "\($0.intValue)-\(idx)" }
+                ?? "\(idx)-\(name)"
             results.append(BarMenuItem(id: id, name: name, priceEur: price, available: available, category: category))
         }
-        return Array(results.prefix(24))
+        return Array(results.prefix(40))
     }
 }
 

@@ -171,6 +171,9 @@ enum L10n {
     static var helpMenuBarDisplay: String {
         tr("Réglages Railbar", "Railbar settings")
     }
+    static var helpFlipConsist: String {
+        tr("Inverser le sens de la rame (voiture 1 en tête / en queue)", "Flip train orientation (coach 1 front / rear)")
+    }
     static var helpRefresh: String { tr("Actualiser maintenant", "Refresh now") }
     static var helpQuit: String { tr("Quitter Railbar", "Quit Railbar") }
 }

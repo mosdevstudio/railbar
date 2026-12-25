@@ -2,6 +2,16 @@
 
 All notable changes to Railbar are documented in this file.
 
+## [1.5.0] - 2026-12-25
+
+### Improved
+- **Standard SNCF coach counts**: automatically renders 10 coaches on Corail / Oxygène Intercités lines (`46xx`, `47xx`, `36xx`, `37xx`, `57xx`, `59xx`), 6 on Coradia Liner (`38xx`, `44xx`, `45xx`, `16xx`, `17xx`), and 8 (or `2×8` UM) on TGV INOUI & OUIGO, keeping the highest observed coach count per journey.
+- **Coach 1 leading by default + 1-click flip (`⇄`)**: coach `1` now sits at the front in the direction of travel by default, with a discreet `⇄` button next to `3D | Map` to flip consist orientation (`1 → N` / `N → 1`) while automatically aligning the `CHARIOT → / ← CHARIOT` arrow.
+
+### Fixed
+- Fixed live SNCF destination weather parsing (`current.temperature.current` nested object + OpenWeatherMap `weatherId`/`weatherIcon` codes on `/router/api/weather/{code}`).
+- Fixed GeoJSON `FeatureCollection` Wi-Fi coverage parsing on `/router/api/train/coverage` and added live Intercités food catalog (`/router/api/food/catalog`) directly expandable under the *Food trolley* card.
+
 ## [1.4.0] - 2026-12-25
 
 ### Added

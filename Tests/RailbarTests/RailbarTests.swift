@@ -395,10 +395,15 @@ struct RailbarTests {
         #expect(trolley?.coachNumber == 8)
         #expect(trolley?.nextCoachNumber == 9)
 
-        let weatherJSON = #"{"temperature": 14.4, "condition": "partly_cloudy"}"#.data(using: .utf8)!
+        let weatherJSON = #"{"stationName":"Toulouse Matabiau","current":{"temperature":{"current":5.02,"min":5.02,"max":5.02},"weatherId":741,"weatherIcon":"50d"}}"#.data(using: .utf8)!
         let weather = DestinationWeather.parse(from: weatherJSON)
-        #expect(weather?.temperatureC == 14)
-        #expect(weather?.symbolName == "cloud.sun.fill")
+        #expect(weather?.temperatureC == 5)
+        #expect(weather?.symbolName == "cloud.fog.fill")
+
+        let flatWeatherJSON = #"{"temperature": 14.4, "condition": "partly_cloudy"}"#.data(using: .utf8)!
+        let flatWeather = DestinationWeather.parse(from: flatWeatherJSON)
+        #expect(flatWeather?.temperatureC == 14)
+        #expect(flatWeather?.symbolName == "cloud.sun.fill")
 
         let poiJSON = #"{"pois": [{"name": "Viaduc de Garabit", "category": "heritage"}]}"#.data(using: .utf8)!
         let poi = NearbyPOI.parse(from: poiJSON)

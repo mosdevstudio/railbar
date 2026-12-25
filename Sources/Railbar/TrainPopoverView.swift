@@ -435,12 +435,15 @@ private struct ConnectedContent: View {
                     }()
                     Train3DView(
                         portalKind: snapshot.portalKind,
+                        trainLabel: snapshot.trainLabel,
                         speedKmh: snapshot.speedKmh,
                         coachNumber: tracker.effectiveCoachNumber,
                         seatNumber: tracker.effectiveSeatNumber,
                         barCoachNumber: barCoach,
                         trolleyCoachNumber: tracker.onboardServices.trolley?.coachNumber,
-                        trolleyNextCoachNumber: tracker.onboardServices.trolley?.nextCoachNumber
+                        trolleyNextCoachNumber: tracker.onboardServices.trolley?.nextCoachNumber,
+                        minObservedCoaches: tracker.maxObservedCoach,
+                        reverseOrder: tracker.reverseConsistOrder
                     )
                     .transition(.opacity)
                 } else {
@@ -487,6 +490,30 @@ private struct ConnectedContent: View {
                 }
 
                 Spacer()
+
+                if visualMode == .model3D {
+                    TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
+                        withAnimation(Theme.snappy) {
+                            tracker.reverseConsistOrder.toggle()
+                        }
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(tracker.reverseConsistOrder ? accent : Theme.dim)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.white.opacity(0.05))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Theme.border, lineWidth: 1)
+                            )
+                    }
+                    .fixedSize()
+                    .help(L10n.helpFlipConsist)
+                }
 
                 HStack(spacing: 2) {
                     ForEach(VisualMode.allCases) { mode in
@@ -972,8 +999,15 @@ private struct ConnectedContent: View {
 
             if services.hasAnyServiceCard {
                 VStack(spacing: 6) {
-                    if services.bar != nil || !services.barMenu.isEmpty {
-                        barServiceCard(bar: services.bar, menu: services.barMenu)
+                    if services.bar != nil || (snapshot.portalKind == .tgv && !services.barMenu.isEmpty) {
+                        barServiceCard(
+                            title: L10n.barCar,
+                            icon: "cup.and.saucer.fill",
+                            bar: services.bar,
+                            customDetail: nil,
+                            customTint: nil,
+                            menu: services.barMenu
+                        )
                     }
 
                     if let trolley = services.trolley {
@@ -983,11 +1017,22 @@ private struct ConnectedContent: View {
                             }
                             return L10n.inCoach(trolley.coachNumber)
                         }()
-                        onboardServiceRow(
-                            icon: "cart.fill",
+                        barServiceCard(
                             title: L10n.foodTrolley,
-                            detail: trolleyDetail,
-                            tint: Theme.okGreen
+                            icon: "cart.fill",
+                            bar: nil,
+                            customDetail: trolleyDetail,
+                            customTint: Theme.okGreen,
+                            menu: services.barMenu
+                        )
+                    } else if snapshot.portalKind == .intercites && !services.barMenu.isEmpty {
+                        barServiceCard(
+                            title: L10n.foodTrolley,
+                            icon: "cart.fill",
+                            bar: nil,
+                            customDetail: nil,
+                            customTint: Theme.okGreen,
+                            menu: services.barMenu
                         )
                     }
 
@@ -1004,13 +1049,19 @@ private struct ConnectedContent: View {
         }
     }
 
-    private func barServiceCard(bar: BarAttendanceInfo?, menu: [BarMenuItem]) -> some View {
+    private func barServiceCard(
+        title: String,
+        icon: String,
+        bar: BarAttendanceInfo?,
+        customDetail: String?,
+        customTint: Color?,
+        menu: [BarMenuItem]
+    ) -> some View {
         let availableCount = menu.filter(\.available).count
-        let tint = bar.map { barTint($0.level) } ?? Theme.longDistance
+        let tint = customTint ?? bar.map { barTint($0.level) } ?? Theme.longDistance
         let detailText: String = {
-            if let bar {
-                return barDetail(bar)
-            }
+            if let customDetail { return customDetail }
+            if let bar { return barDetail(bar) }
             return L10n.barAvailableCount(availableCount, menu.count)
         }()
 
@@ -1022,12 +1073,12 @@ private struct ConnectedContent: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "cup.and.saucer.fill")
+                    Image(systemName: icon)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(tint)
                         .frame(width: 14)
 
-                    Text(L10n.barCar)
+                    Text(title)
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(Theme.dim)
 

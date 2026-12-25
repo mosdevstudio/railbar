@@ -83,6 +83,8 @@ final class TrainTracker {
         }
     }
     var temporarilyRevealed: Bool = false
+    var reverseConsistOrder: Bool = false
+    var maxObservedCoach: Int = 0
     var isPopoverPresented: Bool = false
     var layoutPulse: Int = 0
 
@@ -204,6 +206,8 @@ final class TrainTracker {
                 hasSyncedCalendarForTrain = snapshot.trainLabel
                 tripStats = TripStats()
                 tripStats.record(snapshot: snapshot)
+                maxObservedCoach = 0
+                reverseConsistOrder = false
                 notifier.reset()
                 await syncCalendarSeat(for: snapshot)
             }
@@ -400,6 +404,16 @@ final class TrainTracker {
             coverage = fetchedCov
             destinationConnections = fetchedBoard
             onboardServices = fetchedServices
+            let observed = max(
+                effectiveCoachNumber ?? 0,
+                max(
+                    fetchedServices.bar?.coachNumber ?? 0,
+                    max(fetchedServices.trolley?.coachNumber ?? 0, fetchedServices.trolley?.nextCoachNumber ?? 0)
+                )
+            )
+            if observed > maxObservedCoach {
+                maxObservedCoach = observed
+            }
         }
     }
 

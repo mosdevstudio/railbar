@@ -112,9 +112,16 @@ struct SNCFPortalClient: Sendable {
     func fetchOnboardServices(portal: SNCFPortalKind, destinationCode: String?) async -> OnboardServicesInfo {
         async let barData: Data? = (portal == .tgv) ? fetchRawData(portal: portal, path: "bar/attendance") : nil
         async let barMenuData: Data? = {
-            guard portal == .tgv else { return nil }
-            if let d = await fetchRawData(portal: portal, path: "bar/menu") { return d }
-            return await fetchRawData(portal: portal, path: "bar/products")
+            switch portal {
+            case .tgv:
+                if let d = await fetchRawData(portal: portal, path: "bar/menu") { return d }
+                if let d = await fetchRawData(portal: portal, path: "bar/products") { return d }
+                return await fetchRawData(portal: portal, path: "food/catalog")
+            case .intercites:
+                return await fetchRawData(portal: portal, path: "food/catalog")
+            case .ouigo:
+                return nil
+            }
         }()
         async let trolleyData: Data? = (portal == .intercites) ? fetchRawData(portal: portal, path: "food/trolley/position") : nil
         async let poiData = fetchRawData(portal: portal, path: "poi")

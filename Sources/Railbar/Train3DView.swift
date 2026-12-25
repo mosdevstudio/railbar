@@ -17,12 +17,33 @@ struct RollingStockSpec {
     let stripeColor: NSColor
     let accentColor: NSColor
 
-    static func forKind(_ kind: SNCFPortalKind, minCoaches: Int = 0) -> RollingStockSpec {
+    static func defaultCoachCount(for kind: SNCFPortalKind, trainLabel: String) -> Int {
+        switch kind {
+        case .tgv, .ouigo:
+            return 8
+        case .intercites:
+            let digits = trainLabel.split(separator: " ").last.map(String.init) ?? ""
+            if digits.count == 4, let prefix = Int(digits.prefix(2)) {
+                // Classic Corail / Oxygène 10-coach Intercités lines (Bordeaux-Marseille, POLT, Clermont, Night)
+                if [36, 37, 46, 47, 57, 59].contains(prefix) {
+                    return 10
+                }
+                // Coradia Liner 6-coach lines (Nantes-Bordeaux, Nantes-Lyon, Est)
+                if [16, 17, 38, 44, 45].contains(prefix) {
+                    return 6
+                }
+            }
+            return 6
+        }
+    }
+
+    static func forKind(_ kind: SNCFPortalKind, trainLabel: String = "", minCoaches: Int = 0) -> RollingStockSpec {
+        let baseCount = defaultCoachCount(for: kind, trainLabel: trainLabel)
         switch kind {
         case .tgv:
             // Alstom TGV Euroduplex — SNCF Carmillon livery (tuned for dark UI contrast)
             return RollingStockSpec(
-                coachCount: max(8, minCoaches),
+                coachCount: max(baseCount, minCoaches),
                 isDuplex: true,
                 width: 0.38,
                 height: 0.50,
@@ -39,7 +60,7 @@ struct RollingStockSpec {
         case .ouigo:
             // Alstom TGV Duplex — OUIGO blue & magenta livery
             return RollingStockSpec(
-                coachCount: max(8, minCoaches),
+                coachCount: max(baseCount, minCoaches),
                 isDuplex: true,
                 width: 0.38,
                 height: 0.50,
@@ -54,9 +75,9 @@ struct RollingStockSpec {
                 accentColor: NSColor(calibratedRed: 229/255, green: 0/255, blue: 125/255, alpha: 1)
             )
         case .intercites:
-            // Alstom Coradia Liner V160 — SNCF Intercités Carmillon livery
+            // Alstom Coradia Liner / Corail — SNCF Intercités Carmillon livery
             return RollingStockSpec(
-                coachCount: max(6, minCoaches),
+                coachCount: max(baseCount, minCoaches),
                 isDuplex: false,
                 width: 0.37,
                 height: 0.44,
@@ -76,12 +97,15 @@ struct RollingStockSpec {
 
 struct Train3DView: NSViewRepresentable {
     let portalKind: SNCFPortalKind
+    let trainLabel: String
     let speedKmh: Int
     let coachNumber: Int?
     let seatNumber: String?
     let barCoachNumber: Int?
     let trolleyCoachNumber: Int?
     var trolleyNextCoachNumber: Int? = nil
+    var minObservedCoaches: Int = 0
+    var reverseOrder: Bool = false
 
     private var isDoubleConsist: Bool {
         (portalKind == .tgv || portalKind == .ouigo)
@@ -90,13 +114,13 @@ struct Train3DView: NSViewRepresentable {
 
     private var spec: RollingStockSpec {
         if isDoubleConsist {
-            return RollingStockSpec.forKind(portalKind, minCoaches: 8)
+            return RollingStockSpec.forKind(portalKind, trainLabel: trainLabel, minCoaches: 8)
         }
         let highest = max(
-            coachNumber ?? 0,
-            max(barCoachNumber ?? 0, max(trolleyCoachNumber ?? 0, trolleyNextCoachNumber ?? 0))
+            minObservedCoaches,
+            max(coachNumber ?? 0, max(barCoachNumber ?? 0, max(trolleyCoachNumber ?? 0, trolleyNextCoachNumber ?? 0)))
         )
-        return RollingStockSpec.forKind(portalKind, minCoaches: highest)
+        return RollingStockSpec.forKind(portalKind, trainLabel: trainLabel, minCoaches: highest)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -117,6 +141,7 @@ struct Train3DView: NSViewRepresentable {
             portalKind: portalKind,
             spec: spec,
             isDoubleConsist: isDoubleConsist,
+            reverseOrder: reverseOrder,
             coachNumber: coachNumber,
             seatNumber: seatNumber,
             barCoachNumber: barCoachNumber,
@@ -139,12 +164,14 @@ struct Train3DView: NSViewRepresentable {
         let currentDouble = isDoubleConsist
         if context.coordinator.currentPortalKind != portalKind
             || context.coordinator.currentCoachCount != currentSpec.coachCount
-            || context.coordinator.currentIsDoubleConsist != currentDouble {
+            || context.coordinator.currentIsDoubleConsist != currentDouble
+            || context.coordinator.currentReverseOrder != reverseOrder {
             context.coordinator.rebuildScene(
                 in: nsView,
                 portalKind: portalKind,
                 spec: currentSpec,
                 isDoubleConsist: currentDouble,
+                reverseOrder: reverseOrder,
                 coachNumber: coachNumber,
                 seatNumber: seatNumber,
                 barCoachNumber: barCoachNumber,
@@ -171,6 +198,7 @@ struct Train3DView: NSViewRepresentable {
     fileprivate static func buildScene(
         spec: RollingStockSpec,
         isDoubleConsist: Bool,
+        reverseOrder: Bool,
         coordinator: Coordinator
     ) -> SCNScene {
         let scene = SCNScene()
@@ -238,18 +266,27 @@ struct Train3DView: NSViewRepresentable {
             let couplerGap: CGFloat = 0.14
             let halfOffset = (fullSetLen + couplerGap) / 2.0
 
-            // Set 1 (coaches 1...8) and Set 2 (coaches 11...18) coupled nose-to-nose
+            // Default (reverseOrder == false): coach 1 leads at the front (right, direction of travel):
+            // Left (rear): 18...11 | Right (front): 8...1
+            // Reversed (reverseOrder == true): Left (rear): 1...8 | Right (front): 11...18
+            let leftCoaches = reverseOrder
+                ? Array(1...spec.coachCount)
+                : Array((11...(10 + spec.coachCount)).reversed())
+            let rightCoaches = reverseOrder
+                ? Array(11...(10 + spec.coachCount))
+                : Array((1...spec.coachCount).reversed())
+
             addTrainSet(
                 to: trainNode,
                 spec: spec,
-                coachNumbers: Array(1...spec.coachCount),
+                coachNumbers: leftCoaches,
                 centerX: -halfOffset,
                 coordinator: coordinator
             )
             addTrainSet(
                 to: trainNode,
                 spec: spec,
-                coachNumbers: Array(11...(10 + spec.coachCount)),
+                coachNumbers: rightCoaches,
                 centerX: halfOffset,
                 coordinator: coordinator
             )
@@ -260,10 +297,14 @@ struct Train3DView: NSViewRepresentable {
             coupler.position = SCNVector3(0, 0.17, 0)
             trainNode.addChildNode(coupler)
         } else {
+            // Default: coach 1 at the front (right, direction of travel): N...1 left-to-right
+            let ordered = reverseOrder
+                ? Array(1...spec.coachCount)
+                : Array((1...spec.coachCount).reversed())
             addTrainSet(
                 to: trainNode,
                 spec: spec,
-                coachNumbers: Array(1...spec.coachCount),
+                coachNumbers: ordered,
                 centerX: 0,
                 coordinator: coordinator
             )
@@ -820,6 +861,7 @@ struct Train3DView: NSViewRepresentable {
         var currentPortalKind: SNCFPortalKind?
         var currentCoachCount: Int = 0
         var currentIsDoubleConsist: Bool = false
+        var currentReverseOrder: Bool = false
         private var currentSpeedKmh: Int = -1
         private var lastTrolleyLabel: String = ""
         private var yaw: CGFloat = 0.34
@@ -830,6 +872,7 @@ struct Train3DView: NSViewRepresentable {
             portalKind: SNCFPortalKind,
             spec: RollingStockSpec,
             isDoubleConsist: Bool,
+            reverseOrder: Bool,
             coachNumber: Int?,
             seatNumber: String?,
             barCoachNumber: Int?,
@@ -840,10 +883,16 @@ struct Train3DView: NSViewRepresentable {
             currentPortalKind = portalKind
             currentCoachCount = spec.coachCount
             currentIsDoubleConsist = isDoubleConsist
+            currentReverseOrder = reverseOrder
             currentSpeedKmh = -1
             lastTrolleyLabel = ""
 
-            view.scene = Train3DView.buildScene(spec: spec, isDoubleConsist: isDoubleConsist, coordinator: self)
+            view.scene = Train3DView.buildScene(
+                spec: spec,
+                isDoubleConsist: isDoubleConsist,
+                reverseOrder: reverseOrder,
+                coordinator: self
+            )
             updateMarkers(
                 coachNumber: coachNumber,
                 seatNumber: seatNumber,
@@ -973,7 +1022,11 @@ struct Train3DView: NSViewRepresentable {
                 let base = L10n.isFrench ? "CHARIOT" : "TROLLEY"
                 let label: String = {
                     guard let next = trolleyNextCoachNumber, next > 0, next != trolleyCoach else { return base }
-                    return next > trolleyCoach ? "\(base) →" : "← \(base)"
+                    if let nextNode = coachNodes[next] {
+                        return nextNode.position.x > target.position.x ? "\(base) →" : "← \(base)"
+                    }
+                    let movingRight = currentReverseOrder ? (next > trolleyCoach) : (next < trolleyCoach)
+                    return movingRight ? "\(base) →" : "← \(base)"
                 }()
                 if label != lastTrolleyLabel,
                    let planeNode = trolleyMarkerNode?.childNode(withName: "badgePlane", recursively: true),
