@@ -81,6 +81,7 @@ struct Train3DView: NSViewRepresentable {
     let seatNumber: String?
     let barCoachNumber: Int?
     let trolleyCoachNumber: Int?
+    var trolleyNextCoachNumber: Int? = nil
 
     private var isDoubleConsist: Bool {
         (portalKind == .tgv || portalKind == .ouigo)
@@ -91,7 +92,10 @@ struct Train3DView: NSViewRepresentable {
         if isDoubleConsist {
             return RollingStockSpec.forKind(portalKind, minCoaches: 8)
         }
-        let highest = max(coachNumber ?? 0, max(barCoachNumber ?? 0, trolleyCoachNumber ?? 0))
+        let highest = max(
+            coachNumber ?? 0,
+            max(barCoachNumber ?? 0, max(trolleyCoachNumber ?? 0, trolleyNextCoachNumber ?? 0))
+        )
         return RollingStockSpec.forKind(portalKind, minCoaches: highest)
     }
 
@@ -117,6 +121,7 @@ struct Train3DView: NSViewRepresentable {
             seatNumber: seatNumber,
             barCoachNumber: barCoachNumber,
             trolleyCoachNumber: trolleyCoachNumber,
+            trolleyNextCoachNumber: trolleyNextCoachNumber,
             speedKmh: speedKmh
         )
 
@@ -144,6 +149,7 @@ struct Train3DView: NSViewRepresentable {
                 seatNumber: seatNumber,
                 barCoachNumber: barCoachNumber,
                 trolleyCoachNumber: trolleyCoachNumber,
+                trolleyNextCoachNumber: trolleyNextCoachNumber,
                 speedKmh: speedKmh
             )
         } else {
@@ -152,6 +158,7 @@ struct Train3DView: NSViewRepresentable {
                 seatNumber: seatNumber,
                 barCoachNumber: barCoachNumber,
                 trolleyCoachNumber: trolleyCoachNumber,
+                trolleyNextCoachNumber: trolleyNextCoachNumber,
                 spec: currentSpec,
                 isDoubleConsist: currentDouble
             )
@@ -704,6 +711,7 @@ struct Train3DView: NSViewRepresentable {
         plane.firstMaterial = mat
 
         let badgeNode = SCNNode(geometry: plane)
+        badgeNode.name = "badgePlane"
         badgeNode.position = SCNVector3(0, 0.29, 0)
         let billboard = SCNBillboardConstraint()
         billboard.freeAxes = .all
@@ -813,6 +821,7 @@ struct Train3DView: NSViewRepresentable {
         var currentCoachCount: Int = 0
         var currentIsDoubleConsist: Bool = false
         private var currentSpeedKmh: Int = -1
+        private var lastTrolleyLabel: String = ""
         private var yaw: CGFloat = 0.34
         private var pitch: CGFloat = -0.30
 
@@ -825,12 +834,14 @@ struct Train3DView: NSViewRepresentable {
             seatNumber: String?,
             barCoachNumber: Int?,
             trolleyCoachNumber: Int?,
+            trolleyNextCoachNumber: Int?,
             speedKmh: Int
         ) {
             currentPortalKind = portalKind
             currentCoachCount = spec.coachCount
             currentIsDoubleConsist = isDoubleConsist
             currentSpeedKmh = -1
+            lastTrolleyLabel = ""
 
             view.scene = Train3DView.buildScene(spec: spec, isDoubleConsist: isDoubleConsist, coordinator: self)
             updateMarkers(
@@ -838,6 +849,7 @@ struct Train3DView: NSViewRepresentable {
                 seatNumber: seatNumber,
                 barCoachNumber: barCoachNumber,
                 trolleyCoachNumber: trolleyCoachNumber,
+                trolleyNextCoachNumber: trolleyNextCoachNumber,
                 spec: spec,
                 isDoubleConsist: isDoubleConsist,
                 animated: false
@@ -860,6 +872,7 @@ struct Train3DView: NSViewRepresentable {
             seatNumber: String?,
             barCoachNumber: Int?,
             trolleyCoachNumber: Int?,
+            trolleyNextCoachNumber: Int?,
             spec: RollingStockSpec,
             isDoubleConsist: Bool,
             animated: Bool = true
@@ -947,7 +960,7 @@ struct Train3DView: NSViewRepresentable {
                 barMarkerNode?.isHidden = true
             }
 
-            // Live food trolley beacon ("CHARIOT" / "TROLLEY") — elevates automatically when passing near "VOUS" or "BAR"
+            // Live food trolley beacon ("CHARIOT →" / "← CHARIOT") — elevates automatically when passing near "VOUS" or "BAR"
             if let trolleyCoach = trolleyCoachNumber, let target = coachNodes[trolleyCoach] {
                 let offsetX: CGFloat = (trolleyCoach == coachNumber) ? 0.36 : 0
                 let xPos = target.position.x + offsetX
@@ -956,6 +969,22 @@ struct Train3DView: NSViewRepresentable {
                 let yPos = spec.height + ((nearSeat || nearBar) ? 0.74 : 0.24)
                 trolleyMarkerNode?.isHidden = false
                 trolleyMarkerNode?.position = SCNVector3(xPos, yPos, 0)
+
+                let base = L10n.isFrench ? "CHARIOT" : "TROLLEY"
+                let label: String = {
+                    guard let next = trolleyNextCoachNumber, next > 0, next != trolleyCoach else { return base }
+                    return next > trolleyCoach ? "\(base) →" : "← \(base)"
+                }()
+                if label != lastTrolleyLabel,
+                   let planeNode = trolleyMarkerNode?.childNode(withName: "badgePlane", recursively: true),
+                   let plane = planeNode.geometry as? SCNPlane {
+                    lastTrolleyLabel = label
+                    let emerald = NSColor(calibratedRed: 0.16, green: 0.78, blue: 0.45, alpha: 1)
+                    let img = Train3DView.renderBadgeImage(symbolName: "cart.fill", label: label, color: emerald)
+                    let aspect = img.size.width / max(img.size.height, 1)
+                    plane.width = 0.42 * aspect
+                    plane.firstMaterial?.diffuse.contents = img
+                }
             } else {
                 trolleyMarkerNode?.isHidden = true
             }

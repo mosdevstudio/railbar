@@ -548,16 +548,24 @@ struct BarAttendanceInfo: Sendable, Equatable {
 
 struct FoodTrolleyInfo: Sendable, Equatable {
     let coachNumber: Int
+    let nextCoachNumber: Int?
     let direction: String?
+
+    init(coachNumber: Int, nextCoachNumber: Int? = nil, direction: String? = nil) {
+        self.coachNumber = coachNumber
+        self.nextCoachNumber = nextCoachNumber
+        self.direction = direction
+    }
 
     static func parse(from data: Data) -> FoodTrolleyInfo? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let dict = (root["data"] as? [String: Any]) ?? root
 
-        let coach = firstInt(in: dict, keys: ["coach", "coachNumber", "car", "position"], extractDigits: true)
+        let coach = firstInt(in: dict, keys: ["current", "coach", "coachNumber", "car", "position"], extractDigits: true)
         guard let coach, coach > 0 else { return nil }
+        let nextCoach = firstInt(in: dict, keys: ["next", "nextCoach"], extractDigits: true)
         let dir = dict["direction"] as? String
-        return FoodTrolleyInfo(coachNumber: coach, direction: dir)
+        return FoodTrolleyInfo(coachNumber: coach, nextCoachNumber: nextCoach, direction: dir)
     }
 }
 

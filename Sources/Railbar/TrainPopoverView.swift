@@ -439,7 +439,8 @@ private struct ConnectedContent: View {
                         coachNumber: tracker.effectiveCoachNumber,
                         seatNumber: tracker.effectiveSeatNumber,
                         barCoachNumber: barCoach,
-                        trolleyCoachNumber: tracker.onboardServices.trolley?.coachNumber
+                        trolleyCoachNumber: tracker.onboardServices.trolley?.coachNumber,
+                        trolleyNextCoachNumber: tracker.onboardServices.trolley?.nextCoachNumber
                     )
                     .transition(.opacity)
                 } else {
@@ -525,41 +526,33 @@ private struct ConnectedContent: View {
                                 NSWorkspace.shared.open(url)
                             }
                         } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "calendar")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                Text(L10n.settingsButton)
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .tracking(0.5)
-                            }
-                            .foregroundStyle(Theme.dim)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color.white.opacity(0.06))
-                            )
+                            Image(systemName: "calendar.badge.exclamationmark")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Theme.warnYellow)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color.white.opacity(0.06))
+                                )
                         }
+                        .fixedSize()
                         .help(L10n.helpOpenCalendarSettings)
                     } else if tracker.calendarAccess == .unknown {
                         TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
                             Task { await tracker.syncCalendarSeat() }
                         } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "calendar")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                Text(L10n.calendarButton)
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .tracking(0.5)
-                            }
-                            .foregroundStyle(Theme.dim)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color.white.opacity(0.06))
-                            )
+                            Image(systemName: "calendar.badge.plus")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Theme.dim)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 4)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color.white.opacity(0.06))
+                                )
                         }
+                        .fixedSize()
                         .help(L10n.helpSyncCalendar)
                     }
 
@@ -575,12 +568,13 @@ private struct ConnectedContent: View {
                                 .tracking(0.5)
                                 .foregroundStyle(showDossierFallback ? .white : Theme.dim)
                                 .padding(.horizontal, 7)
-                                .padding(.vertical, 3.5)
+                                .padding(.vertical, 4)
                                 .background(
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                                         .fill(showDossierFallback ? accent : Color.white.opacity(0.06))
                                 )
                         }
+                        .fixedSize()
                         .help(L10n.helpDossierFallback)
                     }
                 }
@@ -983,10 +977,16 @@ private struct ConnectedContent: View {
                     }
 
                     if let trolley = services.trolley {
+                        let trolleyDetail: String = {
+                            if let next = trolley.nextCoachNumber, next > 0, next != trolley.coachNumber {
+                                return "\(L10n.inCoach(trolley.coachNumber)) → \(next)"
+                            }
+                            return L10n.inCoach(trolley.coachNumber)
+                        }()
                         onboardServiceRow(
                             icon: "cart.fill",
                             title: L10n.foodTrolley,
-                            detail: L10n.inCoach(trolley.coachNumber),
+                            detail: trolleyDetail,
                             tint: Theme.okGreen
                         )
                     }
@@ -1491,7 +1491,7 @@ private struct FooterBar: View {
                 }
 
                 Button {
-                    tracker.launchAtLoginEnabled.toggle()
+                    tracker.toggleLaunchAtLogin()
                 } label: {
                     if tracker.launchAtLoginEnabled {
                         Label(L10n.launchAtLoginMenu, systemImage: "checkmark")
@@ -1507,6 +1507,20 @@ private struct FooterBar: View {
                         Label(L10n.autoHideMenu, systemImage: "checkmark")
                     } else {
                         Text(L10n.autoHideMenu)
+                    }
+                }
+
+                Menu(L10n.calendarLookaheadMenu) {
+                    ForEach(CalendarLookahead.allCases) { option in
+                        Button {
+                            tracker.calendarLookahead = option
+                        } label: {
+                            if tracker.calendarLookahead == option {
+                                Label(option.title, systemImage: "checkmark")
+                            } else {
+                                Text(option.title)
+                            }
+                        }
                     }
                 }
 

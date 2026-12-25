@@ -2,6 +2,17 @@
 
 All notable changes to Railbar are documented in this file.
 
+## [1.4.0] - 2026-12-25
+
+### Added
+- Additional persisted menu bar display styles: *Remaining time only*, *Arrival time*, and *Speed only* (in addition to *Speed & remaining time*, *Speed & %*, and *Icon only*).
+- Configurable Apple Calendar lookahead window (*Show train before departure*: 30 min, 1h, 2h, 4h, or *Same day*).
+- Directional indicator on the 3D Intercités food trolley badge (`CHARIOT →` / `← CHARIOT`).
+
+### Fixed
+- Fixed an infinite recursion freeze when toggling *Launch at login* (`@Observable` self-assignment inside `didSet`).
+- Fixed live Intercités food trolley parsing (`current` / `next` JSON keys on `wifi.intercites.sncf/router/api/food/trolley/position`) and display of direction (`Coach 8 → 9`).
+
 ## [1.3.0] - 2026-12-24
 
 ### Added

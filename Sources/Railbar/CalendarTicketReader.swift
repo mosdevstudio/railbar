@@ -245,6 +245,54 @@ enum CalendarTicketParser {
     }
 }
 
+enum CalendarLookahead: String, CaseIterable, Identifiable, Sendable {
+    case min30
+    case hour1
+    case hour2
+    case hour4
+    case sameDay
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .min30: return L10n.lookahead30m
+        case .hour1: return L10n.lookahead1h
+        case .hour2: return L10n.lookahead2h
+        case .hour4: return L10n.lookahead4h
+        case .sameDay: return L10n.lookaheadSameDay
+        }
+    }
+
+    func includes(startDate: Date, endDate: Date, now: Date) -> Bool {
+        // Keep showing up to 45 min after scheduled arrival (covers delays)
+        guard endDate.addingTimeInterval(45 * 60) >= now else { return false }
+        switch self {
+        case .min30:
+            return startDate.addingTimeInterval(-30 * 60) <= now
+        case .hour1:
+            return startDate.addingTimeInterval(-60 * 60) <= now
+        case .hour2:
+            return startDate.addingTimeInterval(-2 * 3600) <= now
+        case .hour4:
+            return startDate.addingTimeInterval(-4 * 3600) <= now
+        case .sameDay:
+            let cal = Calendar.current
+            return startDate <= now || cal.isDate(startDate, inSameDayAs: now)
+        }
+    }
+
+    var searchHorizonSeconds: TimeInterval {
+        switch self {
+        case .min30: return 6 * 3600
+        case .hour1: return 6 * 3600
+        case .hour2: return 8 * 3600
+        case .hour4: return 10 * 3600
+        case .sameDay: return 24 * 3600
+        }
+    }
+}
+
 @MainActor
 final class CalendarTicketReader {
     private let store = EKEventStore()
@@ -324,23 +372,33 @@ final class CalendarTicketReader {
         return (.authorized, nil)
     }
 
-    /// Finds a train journey currently in progress (or departing within 30 min) directly from Apple Calendar.
-    func findActiveTrainWithoutWiFi(now: Date = Date()) async -> (CalendarAccessState, ActiveCalendarTrain?) {
+    /// Finds a train journey currently in progress or upcoming within the user's chosen lookahead window.
+    func findActiveTrainWithoutWiFi(
+        now: Date = Date(),
+        lookahead: CalendarLookahead = .min30
+    ) async -> (CalendarAccessState, ActiveCalendarTrain?) {
         guard accessState == .authorized else {
             return (accessState, nil)
         }
 
         let start = now.addingTimeInterval(-6 * 3600)
-        let end = now.addingTimeInterval(6 * 3600)
+        let end = now.addingTimeInterval(lookahead.searchHorizonSeconds)
         let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
         let events = store.events(matching: predicate)
 
         let activeWindow = events.filter { event in
-            event.startDate.addingTimeInterval(-30 * 60) <= now
-                && event.endDate.addingTimeInterval(45 * 60) >= now
+            lookahead.includes(startDate: event.startDate, endDate: event.endDate, now: now)
         }
 
-        for event in activeWindow.sorted(by: { $0.startDate < $1.startDate }) {
+        // Prefer an ongoing train over a later same-day train
+        let sorted = activeWindow.sorted { a, b in
+            let aOngoing = (a.startDate <= now && a.endDate >= now)
+            let bOngoing = (b.startDate <= now && b.endDate >= now)
+            if aOngoing != bOngoing { return aOngoing }
+            return a.startDate < b.startDate
+        }
+
+        for event in sorted {
             if let train = CalendarTicketParser.parseStandaloneTrain(
                 title: event.title,
                 notes: event.notes,

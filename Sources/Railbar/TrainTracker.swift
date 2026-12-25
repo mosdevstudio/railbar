@@ -15,6 +15,9 @@ enum ConnectionState: Equatable {
 
 enum MenuBarDisplayStyle: String, CaseIterable, Identifiable {
     case speedAndETA
+    case etaOnly
+    case arrivalTime
+    case speedOnly
     case speedAndPercent
     case compact
 
@@ -23,6 +26,9 @@ enum MenuBarDisplayStyle: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .speedAndETA: return L10n.styleSpeedAndETA
+        case .etaOnly: return L10n.styleETAOnly
+        case .arrivalTime: return L10n.styleArrivalTime
+        case .speedOnly: return L10n.styleSpeedOnly
         case .speedAndPercent: return L10n.styleSpeedAndPercent
         case .compact: return L10n.styleCompact
         }
@@ -33,7 +39,12 @@ enum MenuBarDisplayStyle: String, CaseIterable, Identifiable {
 @Observable
 final class TrainTracker {
     var state: ConnectionState = .searching
-    var displayStyle: MenuBarDisplayStyle = .speedAndETA
+    var displayStyle: MenuBarDisplayStyle = UserDefaults.standard.string(forKey: "menuBarDisplayStyle")
+        .flatMap(MenuBarDisplayStyle.init(rawValue:)) ?? .speedAndETA {
+        didSet {
+            UserDefaults.standard.set(displayStyle.rawValue, forKey: "menuBarDisplayStyle")
+        }
+    }
     var calendarSeat: CalendarSeatInfo?
     var calendarAccess: CalendarAccessState = .unknown
     var dossierTicket: TravelTicketInfo?
@@ -55,18 +66,20 @@ final class TrainTracker {
             }
         }
     }
-    var launchAtLoginEnabled: Bool = LaunchAtLogin.isEnabled {
-        didSet {
-            _ = LaunchAtLogin.setEnabled(launchAtLoginEnabled)
-            launchAtLoginEnabled = LaunchAtLogin.isEnabled
-        }
-    }
+    var launchAtLoginEnabled: Bool = LaunchAtLogin.isEnabled
     var autoHideWhenIdle: Bool = UserDefaults.standard.bool(forKey: "autoHideWhenIdle") {
         didSet {
             UserDefaults.standard.set(autoHideWhenIdle, forKey: "autoHideWhenIdle")
             if !autoHideWhenIdle {
                 temporarilyRevealed = false
             }
+        }
+    }
+    var calendarLookahead: CalendarLookahead = UserDefaults.standard.string(forKey: "calendarLookahead")
+        .flatMap(CalendarLookahead.init(rawValue:)) ?? .min30 {
+        didSet {
+            UserDefaults.standard.set(calendarLookahead.rawValue, forKey: "calendarLookahead")
+            Task { await refreshNow() }
         }
     }
     var temporarilyRevealed: Bool = false
@@ -149,6 +162,12 @@ final class TrainTracker {
         }
     }
 
+    func toggleLaunchAtLogin() {
+        let target = !launchAtLoginEnabled
+        _ = LaunchAtLogin.setEnabled(target)
+        launchAtLoginEnabled = LaunchAtLogin.isEnabled
+    }
+
     func startPolling() {
         pollingTask?.cancel()
         pollingTask = Task { [weak self] in
@@ -193,7 +212,7 @@ final class TrainTracker {
             checkArrivalAlert(for: snapshot)
         } catch {
             // Hybrid fallback: check Apple Calendar for an active train + live SNCF GTFS-RT delay
-            let (access, activeTrain) = await calendarReader.findActiveTrainWithoutWiFi()
+            let (access, activeTrain) = await calendarReader.findActiveTrainWithoutWiFi(lookahead: calendarLookahead)
             calendarAccess = access
             if let activeTrain {
                 if let seat = activeTrain.seatInfo {
@@ -298,9 +317,29 @@ final class TrainTracker {
             destinationCode: personalDestinationCode
         ) ?? snapshot.globalMetrics
 
+        let delaySuffix = metrics.delayMinutes > 0 ? " +\(metrics.delayMinutes)'" : ""
+
         switch displayStyle {
         case .compact:
             return nil
+        case .etaOnly:
+            if let remaining = metrics.remainingTime {
+                return "\(Formatters.compactDuration(remaining))\(delaySuffix)"
+            }
+            return "\(metrics.progressPercent)%"
+        case .arrivalTime:
+            let arrivalDate = snapshot.stopIndex(matching: personalDestinationCode)
+                .map { snapshot.stops[$0].effectiveDate }
+                ?? snapshot.destination?.effectiveDate
+            if let arrivalDate {
+                return "\(Formatters.clock(arrivalDate))\(delaySuffix)"
+            }
+            return metrics.remainingTime.map { Formatters.compactDuration($0) }
+        case .speedOnly:
+            if snapshot.isLiveTelemetry {
+                return "\(snapshot.speedKmh) km/h"
+            }
+            return metrics.remainingTime.map { Formatters.compactDuration($0) } ?? "\(metrics.progressPercent)%"
         case .speedAndPercent:
             if snapshot.isLiveTelemetry {
                 return "\(snapshot.speedKmh) km/h · \(metrics.progressPercent)%"
@@ -313,7 +352,6 @@ final class TrainTracker {
                 }
                 return "\(snapshot.speedKmh) km/h"
             } else if let remaining = metrics.remainingTime {
-                let delaySuffix = metrics.delayMinutes > 0 ? " +\(metrics.delayMinutes)'" : ""
                 return "\(Formatters.compactDuration(remaining))\(delaySuffix)"
             }
             return "\(metrics.progressPercent)%"

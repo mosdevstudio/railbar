@@ -390,9 +390,10 @@ struct RailbarTests {
         #expect(bar?.waitingMinutes == 6)
         #expect(bar?.coachNumber == 4)
 
-        let trolleyJSON = #"{"coachNumber": "3", "direction": "forward"}"#.data(using: .utf8)!
+        let trolleyJSON = #"{"next":"9","current":"8","updatedAt":"2026-12-25T09:10:03+01:00"}"#.data(using: .utf8)!
         let trolley = FoodTrolleyInfo.parse(from: trolleyJSON)
-        #expect(trolley?.coachNumber == 3)
+        #expect(trolley?.coachNumber == 8)
+        #expect(trolley?.nextCoachNumber == 9)
 
         let weatherJSON = #"{"temperature": 14.4, "condition": "partly_cloudy"}"#.data(using: .utf8)!
         let weather = DestinationWeather.parse(from: weatherJSON)

@@ -11,7 +11,10 @@ enum L10n {
     }
 
     // Menu bar display styles
-    static var styleSpeedAndETA: String { tr("Vitesse & durée", "Speed & ETA") }
+    static var styleSpeedAndETA: String { tr("Vitesse & temps restant", "Speed & remaining time") }
+    static var styleETAOnly: String { tr("Temps restant seul", "Remaining time only") }
+    static var styleArrivalTime: String { tr("Heure d'arrivée", "Arrival time") }
+    static var styleSpeedOnly: String { tr("Vitesse seule", "Speed only") }
     static var styleSpeedAndPercent: String { tr("Vitesse & %", "Speed & %") }
     static var styleCompact: String { tr("Icône seule", "Icon only") }
 
@@ -116,6 +119,12 @@ enum L10n {
     static var arrivalAlertMenu: String { tr("Alerte 10 min avant descente", "Alert 10 min before stop") }
     static var launchAtLoginMenu: String { tr("Lancer au démarrage", "Launch at login") }
     static var autoHideMenu: String { tr("Masquer hors trajet", "Hide when no train is active") }
+    static var calendarLookaheadMenu: String { tr("Afficher le train avant départ", "Show train before departure") }
+    static var lookahead30m: String { tr("30 min avant", "30 min before") }
+    static var lookahead1h: String { tr("1 heure avant", "1 hour before") }
+    static var lookahead2h: String { tr("2 heures avant", "2 hours before") }
+    static var lookahead4h: String { tr("4 heures avant", "4 hours before") }
+    static var lookaheadSameDay: String { tr("Dès le jour même", "Same day") }
     static func arrivalNotifTitle(_ station: String) -> String {
         tr("Descente à \(station)", "Arriving at \(station)")
     }
