@@ -16,7 +16,7 @@ private enum VisualMode: String, CaseIterable, Identifiable {
 
 private enum DetailTab: String, CaseIterable, Identifiable {
     case stops
-    case connections
+    case menu
     case stats
 
     var id: String { rawValue }
@@ -24,7 +24,7 @@ private enum DetailTab: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .stops: return L10n.tabStops
-        case .connections: return L10n.tabConnections
+        case .menu: return L10n.tabMenu
         case .stats: return L10n.tabStats
         }
     }
@@ -244,7 +244,6 @@ private struct ConnectedContent: View {
     @State private var scope: JourneyScope = .personal
     @State private var visualMode: VisualMode = .model3D
     @State private var detailTab: DetailTab = .stops
-    @State private var showBarMenu: Bool = false
     @State private var showDossierFallback: Bool = false
     @State private var dossierReference: String = ""
     @State private var dossierLastName: String = ""
@@ -312,11 +311,19 @@ private struct ConnectedContent: View {
                 Group {
                     switch detailTab {
                     case .stops:
-                        if !snapshot.stops.isEmpty {
-                            stopsSection
+                        VStack(alignment: .leading, spacing: 10) {
+                            if !snapshot.stops.isEmpty {
+                                stopsSection
+                            }
+                            if !tracker.destinationConnections.isEmpty {
+                                Rectangle()
+                                    .fill(Theme.border)
+                                    .frame(height: 1)
+                                connectionsSection
+                            }
                         }
-                    case .connections:
-                        connectionsSection
+                    case .menu:
+                        menuSection
                     case .stats:
                         statsSection
                     }
@@ -886,9 +893,21 @@ private struct ConnectedContent: View {
 
     // MARK: - Detail Tabs (Stops / Connections / Stats)
 
+    private var hasOnboardFood: Bool {
+        let s = tracker.onboardServices
+        return s.bar != nil || s.trolley != nil || !s.barMenu.isEmpty
+    }
+
+    private var visibleDetailTabs: [DetailTab] {
+        if hasOnboardFood {
+            return [.stops, .menu, .stats]
+        }
+        return [.stops, .stats]
+    }
+
     private var detailTabsSection: some View {
         HStack(spacing: 4) {
-            ForEach(DetailTab.allCases) { tab in
+            ForEach(visibleDetailTabs) { tab in
                 let selected = (detailTab == tab)
                 TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
                     withAnimation(Theme.snappy) {
@@ -968,157 +987,52 @@ private struct ConnectedContent: View {
         }
     }
 
-    // MARK: - Trip Stats & Onboard Services (Vmax / Avg / Altitude / Wi-Fi / Bar / Trolley / POI)
+    // MARK: - Onboard Menu & Bar / Trolley
 
-    private var statsSection: some View {
-        let stats = tracker.tripStats
+    private var menuSection: some View {
         let services = tracker.onboardServices
+        let availableCount = services.barMenu.filter(\.available).count
 
-        return VStack(spacing: 8) {
-            LazyVGrid(
-                columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                spacing: 8
-            ) {
-                statCard(
-                    value: stats.maxSpeedKmh > 0 ? "\(stats.maxSpeedKmh) km/h" : "—",
-                    label: L10n.statMaxSpeed
-                )
-                statCard(
-                    value: stats.averageSpeedKmh > 0 ? "\(stats.averageSpeedKmh) km/h" : "—",
-                    label: L10n.statAvgSpeed
-                )
-                statCard(
-                    value: stats.altitudeMeters.map { "\($0) m" } ?? "—",
-                    label: L10n.statAltitude
-                )
-                statCard(
-                    value: stats.connectedDevices.map { "\($0)" } ?? "—",
-                    label: L10n.statDevices
+        return VStack(alignment: .leading, spacing: 8) {
+            if let bar = services.bar {
+                onboardServiceRow(
+                    icon: "cup.and.saucer.fill",
+                    title: L10n.barCar,
+                    detail: barDetail(bar),
+                    tint: barTint(bar.level)
                 )
             }
 
-            if services.hasAnyServiceCard {
+            if let trolley = services.trolley {
+                let trolleyDetail: String = {
+                    if let next = trolley.nextCoachNumber, next > 0, next != trolley.coachNumber {
+                        return "\(L10n.inCoach(trolley.coachNumber)) → \(next)"
+                    }
+                    return L10n.inCoach(trolley.coachNumber)
+                }()
+                onboardServiceRow(
+                    icon: "cart.fill",
+                    title: L10n.foodTrolley,
+                    detail: trolleyDetail,
+                    tint: Theme.okGreen
+                )
+            }
+
+            if !services.barMenu.isEmpty {
                 VStack(spacing: 6) {
-                    if services.bar != nil || (snapshot.portalKind == .tgv && !services.barMenu.isEmpty) {
-                        barServiceCard(
-                            title: L10n.barCar,
-                            icon: "cup.and.saucer.fill",
-                            bar: services.bar,
-                            customDetail: nil,
-                            customTint: nil,
-                            menu: services.barMenu
-                        )
-                    }
-
-                    if let trolley = services.trolley {
-                        let trolleyDetail: String = {
-                            if let next = trolley.nextCoachNumber, next > 0, next != trolley.coachNumber {
-                                return "\(L10n.inCoach(trolley.coachNumber)) → \(next)"
-                            }
-                            return L10n.inCoach(trolley.coachNumber)
-                        }()
-                        barServiceCard(
-                            title: L10n.foodTrolley,
-                            icon: "cart.fill",
-                            bar: nil,
-                            customDetail: trolleyDetail,
-                            customTint: Theme.okGreen,
-                            menu: services.barMenu
-                        )
-                    } else if snapshot.portalKind == .intercites && !services.barMenu.isEmpty {
-                        barServiceCard(
-                            title: L10n.foodTrolley,
-                            icon: "cart.fill",
-                            bar: nil,
-                            customDetail: nil,
-                            customTint: Theme.okGreen,
-                            menu: services.barMenu
-                        )
-                    }
-
-                    if let poi = services.nearbyPOI {
-                        onboardServiceRow(
-                            icon: "mappin.and.ellipse",
-                            title: L10n.nearbyLabel,
-                            detail: poi.name,
-                            tint: Theme.dim
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private func barServiceCard(
-        title: String,
-        icon: String,
-        bar: BarAttendanceInfo?,
-        customDetail: String?,
-        customTint: Color?,
-        menu: [BarMenuItem]
-    ) -> some View {
-        let availableCount = menu.filter(\.available).count
-        let tint = customTint ?? bar.map { barTint($0.level) } ?? Theme.longDistance
-        let detailText: String = {
-            if let customDetail { return customDetail }
-            if let bar { return barDetail(bar) }
-            return L10n.barAvailableCount(availableCount, menu.count)
-        }()
-
-        return VStack(spacing: 0) {
-            TactileRippleButton(cornerRadius: 8, rippleColor: .white) {
-                guard !menu.isEmpty else { return }
-                withAnimation(.easeOut(duration: 0.18)) {
-                    showBarMenu.toggle()
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: icon)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 14)
-
-                    Text(title)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(Theme.dim)
-
-                    Spacer()
-
-                    Text(detailText)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(Theme.fg)
-                        .lineLimit(1)
-
-                    if !menu.isEmpty {
-                        Image(systemName: showBarMenu ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(Theme.dim)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-            }
-
-            if showBarMenu && !menu.isEmpty {
-                Rectangle()
-                    .fill(Theme.border)
-                    .frame(height: 1)
-
-                VStack(spacing: 5) {
                     HStack {
                         Text(L10n.barMenuTitle.uppercased())
-                            .font(.system(size: 8, weight: .semibold))
+                            .font(.system(size: 8.5, weight: .semibold))
                             .tracking(0.6)
                             .foregroundStyle(Theme.dim)
                         Spacer()
-                        Text(L10n.barAvailableCount(availableCount, menu.count))
+                        Text(L10n.barAvailableCount(availableCount, services.barMenu.count))
                             .font(.system(size: 8.5, weight: .medium, design: .monospaced))
                             .foregroundStyle(Theme.okGreen)
                     }
-                    .padding(.bottom, 2)
 
-                    ForEach(menu) { item in
-                        HStack(spacing: 6) {
+                    ForEach(services.barMenu) { item in
+                        HStack(spacing: 7) {
                             Circle()
                                 .fill(item.available ? Theme.okGreen : Theme.dim.opacity(0.4))
                                 .frame(width: 5, height: 5)
@@ -1149,16 +1063,56 @@ private struct ConnectedContent: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Theme.surface)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
+                )
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Theme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Theme.border, lineWidth: 1)
-        )
+    }
+
+    // MARK: - Trip Stats (Vmax / Avg / Altitude / Wi-Fi / Nearby POI)
+
+    private var statsSection: some View {
+        let stats = tracker.tripStats
+        let services = tracker.onboardServices
+
+        return VStack(spacing: 8) {
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                spacing: 8
+            ) {
+                statCard(
+                    value: stats.maxSpeedKmh > 0 ? "\(stats.maxSpeedKmh) km/h" : "—",
+                    label: L10n.statMaxSpeed
+                )
+                statCard(
+                    value: stats.averageSpeedKmh > 0 ? "\(stats.averageSpeedKmh) km/h" : "—",
+                    label: L10n.statAvgSpeed
+                )
+                statCard(
+                    value: stats.altitudeMeters.map { "\($0) m" } ?? "—",
+                    label: L10n.statAltitude
+                )
+                statCard(
+                    value: stats.connectedDevices.map { "\($0)" } ?? "—",
+                    label: L10n.statDevices
+                )
+            }
+
+            if let poi = services.nearbyPOI {
+                onboardServiceRow(
+                    icon: "mappin.and.ellipse",
+                    title: L10n.nearbyLabel,
+                    detail: poi.name,
+                    tint: Theme.dim
+                )
+            }
+        }
     }
 
     private func barDetail(_ bar: BarAttendanceInfo) -> String {

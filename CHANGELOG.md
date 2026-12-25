@@ -2,6 +2,11 @@
 
 All notable changes to Railbar are documented in this file.
 
+## [1.5.1] - 2026-12-25
+
+### Improved
+- Reorganized the bottom drawer into a clean 3-tab max layout: **Stops** (with destination departures inline when published by the portal), dedicated **Menu** tab (bar waiting time / Intercités trolley position + full scrollable food catalog, hidden on OUIGO & off-Wi-Fi), and **Stats** (telemetry grid + nearby landmarks).
+
 ## [1.5.0] - 2026-12-25
 
 ### Improved

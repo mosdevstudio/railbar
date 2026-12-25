@@ -26,7 +26,7 @@ enum L10n {
 
     // Sub-tabs
     static var tabStops: String { tr("Gares", "Stops") }
-    static var tabConnections: String { tr("Corresp.", "Transfer") }
+    static var tabMenu: String { tr("Menu", "Menu") }
     static var tabStats: String { tr("Stats", "Stats") }
 
     // Status & header
