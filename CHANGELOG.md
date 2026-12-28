@@ -2,6 +2,11 @@
 
 All notable changes to Railbar are documented in this file.
 
+## [1.6.1] - 2026-12-28
+
+### Fixed
+- Fixed active station highlight while stopped at the platform so the next stop is only highlighted after departure.
+
 ## [1.6.0] - 2026-12-28
 
 ### Added
