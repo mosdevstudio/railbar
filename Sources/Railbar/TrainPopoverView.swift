@@ -76,13 +76,16 @@ private enum Theme {
 private struct StaggeredEntrance: ViewModifier {
     let visible: Bool
     let index: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
             .opacity(visible ? 1 : 0)
-            .offset(y: visible ? 0 : 10)
+            .offset(y: (visible || reduceMotion) ? 0 : 10)
             .animation(
-                visible ? Theme.easeOutCubic.delay(Double(index) * Theme.staggerStep) : .easeOut(duration: 0.1),
+                reduceMotion
+                    ? .easeOut(duration: 0.12)
+                    : (visible ? Theme.easeOutCubic.delay(Double(index) * Theme.staggerStep) : .easeOut(duration: 0.1)),
                 value: visible
             )
     }
@@ -106,7 +109,7 @@ private struct TactileRippleButton<Label: View>: View {
     @State private var rippleOrigin: CGPoint = .zero
     @State private var rippleProgress: CGFloat = 0
     @State private var rippleOpacity: Double = 0
-    @State private var rippleID: Int = 0
+    @State private var rippleResetTask: Task<Void, Never>?
 
     init(
         cornerRadius: CGFloat = 7,
@@ -149,11 +152,13 @@ private struct TactileRippleButton<Label: View>: View {
                         action()
                     }
             )
+            .onDisappear {
+                rippleResetTask?.cancel()
+            }
     }
 
     private func triggerRipple(at point: CGPoint) {
-        rippleID += 1
-        let current = rippleID
+        rippleResetTask?.cancel()
         rippleOrigin = point
         rippleProgress = 0.05
         rippleOpacity = 0.28
@@ -163,10 +168,10 @@ private struct TactileRippleButton<Label: View>: View {
             rippleOpacity = 0.0
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            if rippleID == current {
-                rippleProgress = 0
-            }
+        rippleResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            rippleProgress = 0
         }
     }
 }
@@ -288,6 +293,11 @@ private struct ConnectedContent: View {
                     .staggeredEntrance(appeared, index: 2)
             }
 
+            if let refundPercent = G30Claim.compensationPercent(for: activeMetrics.delayMinutes) {
+                g30BannerSection(delay: activeMetrics.delayMinutes, percent: refundPercent)
+                    .staggeredEntrance(appeared, index: 2)
+            }
+
             if showDossierFallback && !tracker.hasCalendarOrDossierTicket {
                 dossierFallbackSection
                     .transition(.asymmetric(
@@ -340,6 +350,12 @@ private struct ConnectedContent: View {
         .animation(Theme.snappy, value: showDossierFallback)
         .animation(Theme.snappy, value: visualMode)
         .onChange(of: showDossierFallback) { _, _ in
+            tracker.layoutPulse += 1
+        }
+        .onChange(of: hasDistinctPersonalLeg) { _, _ in
+            tracker.layoutPulse += 1
+        }
+        .onChange(of: G30Claim.isEligible(delayMinutes: activeMetrics.delayMinutes)) { _, _ in
             tracker.layoutPulse += 1
         }
     }
@@ -471,11 +487,42 @@ private struct ConnectedContent: View {
             )
 
             HStack(spacing: 6) {
-                Text(seatSummaryLabel)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(hasSeatInfo ? Theme.fg : Theme.dim)
-                    .lineLimit(1)
-                    .animation(Theme.snappy, value: seatSummaryLabel)
+                if !hasSeatInfo && (tracker.calendarAccess == .denied || tracker.calendarAccess == .unknown) {
+                    let isDenied = tracker.calendarAccess == .denied
+                    TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
+                        if isDenied {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
+                                NSWorkspace.shared.open(url)
+                                tracker.onDismissPanel?()
+                            }
+                        } else {
+                            Task { await tracker.syncCalendarSeat() }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: isDenied ? "calendar.badge.exclamationmark" : "calendar.badge.plus")
+                                .font(.system(size: 10, weight: .medium))
+                            Text(L10n.calendarButton)
+                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                .tracking(0.5)
+                        }
+                        .foregroundStyle(isDenied ? Theme.warnYellow : Theme.dim)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isDenied ? Theme.warnYellow.opacity(0.12) : Color.white.opacity(0.06))
+                        )
+                    }
+                    .fixedSize()
+                    .help(isDenied ? L10n.helpOpenCalendarSettings : L10n.helpSyncCalendar)
+                } else {
+                    Text(seatSummaryLabel)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(hasSeatInfo ? Theme.fg : Theme.dim)
+                        .lineLimit(1)
+                        .animation(Theme.snappy, value: seatSummaryLabel)
+                }
 
                 if let cls = tracker.effectiveTravelClass, tracker.hasCalendarOrDossierTicket {
                     let isFirst = cls.hasPrefix("1")
@@ -554,42 +601,6 @@ private struct ConnectedContent: View {
                 )
 
                 if tracker.calendarSeat == nil {
-                    if tracker.calendarAccess == .denied {
-                        TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        } label: {
-                            Image(systemName: "calendar.badge.exclamationmark")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(Theme.warnYellow)
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(Color.white.opacity(0.06))
-                                )
-                        }
-                        .fixedSize()
-                        .help(L10n.helpOpenCalendarSettings)
-                    } else if tracker.calendarAccess == .unknown {
-                        TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
-                            Task { await tracker.syncCalendarSeat() }
-                        } label: {
-                            Image(systemName: "calendar.badge.plus")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(Theme.dim)
-                                .padding(.horizontal, 6.5)
-                                .padding(.vertical, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(Color.white.opacity(0.06))
-                                )
-                        }
-                        .fixedSize()
-                        .help(L10n.helpSyncCalendar)
-                    }
-
                     // Dossier fallback only shown when Calendar did not provide a ticket and onboard Wi-Fi is active
                     if snapshot.isLiveTelemetry && tracker.dossierTicket == nil {
                         TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
@@ -891,6 +902,62 @@ private struct ConnectedContent: View {
         )
     }
 
+    // MARK: - SNCF Delay Compensation Banner (G30)
+
+    private func g30BannerSection(delay: Int, percent: Int) -> some View {
+        let metrics = activeMetrics
+        return HStack(spacing: 8) {
+            Image(systemName: "eurosign.circle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.warnYellow)
+
+            Text(L10n.g30BannerTitle(percent: percent))
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.warnYellow)
+                .lineLimit(1)
+
+            Spacer()
+
+            TactileRippleButton(cornerRadius: 6, rippleColor: .white) {
+                let summary = G30Claim.summaryText(
+                    trainLabel: snapshot.trainLabel,
+                    origin: metrics.originLabel,
+                    destination: metrics.destinationLabel,
+                    date: snapshot.updatedAt,
+                    delayMinutes: delay,
+                    bookingReference: tracker.dossierTicket?.reference
+                )
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(summary, forType: .string)
+                NSWorkspace.shared.open(G30Claim.claimURL)
+                tracker.onDismissPanel?()
+            } label: {
+                Text(L10n.g30ClaimButton)
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .tracking(0.5)
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 7.5)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Theme.warnYellow)
+                    )
+            }
+            .fixedSize()
+            .help(L10n.helpG30Claim)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.warnYellow.opacity(0.09))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.warnYellow.opacity(0.32), lineWidth: 1)
+        )
+    }
+
     // MARK: - Detail Tabs (Stops / Connections / Stats)
 
     private var hasOnboardFood: Bool {
@@ -1099,20 +1166,70 @@ private struct ConnectedContent: View {
                     label: L10n.statAltitude
                 )
                 statCard(
-                    value: stats.connectedDevices.map { "\($0)" } ?? "—",
-                    label: L10n.statDevices
+                    value: stats.traveledDistanceKm.map { "\($0) km" } ?? "—",
+                    label: L10n.statTraveled
+                )
+            }
+
+            if let devices = stats.connectedDevices, devices > 0 {
+                onboardServiceRow(
+                    icon: "wifi",
+                    title: L10n.wifiDevicesTitle(for: snapshot.portalKind),
+                    detail: L10n.wifiDevicesCount(devices),
+                    tint: Theme.dim
                 )
             }
 
             if let poi = services.nearbyPOI {
-                onboardServiceRow(
-                    icon: "mappin.and.ellipse",
-                    title: L10n.nearbyLabel,
-                    detail: poi.name,
-                    tint: Theme.dim
+                let side = poi.windowSide(
+                    fromLatitude: snapshot.latitude,
+                    longitude: snapshot.longitude,
+                    heading: snapshot.effectiveHeading
                 )
+                nearbyPOIRow(poi: poi, side: side)
             }
         }
+    }
+
+    private func nearbyPOIRow(poi: NearbyPOI, side: WindowSide?) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "mappin.and.ellipse")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Theme.dim)
+                .frame(width: 14)
+
+            Text(L10n.nearbyLabel)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Theme.dim)
+
+            Spacer()
+
+            Text(poi.name)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Theme.fg)
+                .lineLimit(1)
+
+            if let side {
+                Text(side == .left ? L10n.windowLeft : L10n.windowRight)
+                    .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                    .tracking(0.4)
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(accent.opacity(0.16), in: Capsule())
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
+        )
     }
 
     private func barDetail(_ bar: BarAttendanceInfo) -> String {
@@ -1213,7 +1330,6 @@ private struct ConnectedContent: View {
                                 tracker.personalDestinationCode = stop.code
                                 scope = .personal
                             }
-                            tracker.layoutPulse += 1
                         }
                     }
                 } label: {
@@ -1236,23 +1352,33 @@ private struct ConnectedContent: View {
                             )
                             .lineLimit(1)
 
-                        if isPersonalDest && !isLast {
-                            Text(L10n.stopBadge)
-                                .font(.system(size: 8, weight: .bold))
-                                .tracking(0.5)
-                                .foregroundStyle(accent)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(accent.opacity(0.16), in: Capsule())
-                                .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                        }
-
                         Spacer()
 
-                        if stop.delayMinutes > 0 && !isPassed {
+                        if index > 0, !isLast, let dwell = stop.dwellMinutes, dwell > 0 {
+                            let muted = isPassed || isAfterPersonalDest
+                            HStack(spacing: 2.5) {
+                                Image(systemName: "pause.fill")
+                                    .font(.system(size: 6.5, weight: .bold))
+                                Text("\(dwell)'")
+                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            }
+                            .foregroundStyle(muted ? Theme.dim.opacity(0.45) : Theme.fg.opacity(0.88))
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(muted ? 0.04 : 0.12), in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(Color.white.opacity(muted ? 0.06 : 0.18), lineWidth: 0.75)
+                            )
+                            .fixedSize()
+                            .help(L10n.dwellHelp(dwell))
+                            .accessibilityLabel(L10n.dwellHelp(dwell))
+                        }
+
+                        if stop.delayMinutes > 0 {
                             Text("+\(stop.delayMinutes)'")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(Theme.warnYellow)
+                                .foregroundStyle((isPassed || isAfterPersonalDest) ? Theme.warnYellow.opacity(0.45) : Theme.warnYellow)
                         }
 
                         Text(Formatters.clock(stop.effectiveDate))
@@ -1271,6 +1397,17 @@ private struct ConnectedContent: View {
                 .help(index > 0 ? L10n.helpSetDestination : "")
             }
         }
+        .overlay(alignment: .topLeading) {
+            if let pos = snapshot.liveTimelinePosition {
+                Circle()
+                    .fill(.white)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: .white.opacity(0.9), radius: 4)
+                    .position(x: 9, y: CGFloat(pos) * 25.0 + 12.5)
+                    .allowsHitTesting(false)
+                    .animation(Theme.easeOutCubic, value: pos)
+            }
+        }
     }
 
     private func timelineNode(
@@ -1281,7 +1418,7 @@ private struct ConnectedContent: View {
         isFirst: Bool,
         isLast: Bool
     ) -> some View {
-        let active = isNext || isPersonalDest
+        let active = isPersonalDest || (isNext && snapshot.liveTimelinePosition == nil)
         return VStack(spacing: 0) {
             Rectangle()
                 .fill(isFirst ? .clear : Color.white.opacity((isPassed || isAfterPersonalDest) ? 0.08 : 0.18))

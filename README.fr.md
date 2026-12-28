@@ -32,12 +32,12 @@ brew install --cask railbar
 
 ## Fonctionnalités
 
-- **Vue 3D à l'échelle** : modèles SceneKit interactifs pour TGV INOUI, OUIGO et Intercités — y compris les **TGV en Unité Multiple (2 rames couplées, voitures 11–18)**, repère `VOUS`, voiture `BAR` (TGV) et position du `CHARIOT` en direct (Intercités).
-- **Carte ferroviaire hors ligne** : fond de carte de France, tracé ferroviaire lissé, étiquettes de villes et balise GPS en direct — fonctionne 100 % hors ligne sur le Wi-Fi du train.
-- **Wi-Fi embarqué & services à bord** (`wifi.sncf`, `wifi.intercites.sncf`, `ouifi.sncf`) : vitesse GPS en direct, radar de couverture Wi-Fi, météo à destination, attente au bar et carte dépliable avec ruptures de stock, points d'intérêt proches, correspondances en gare d'arrivée et statistiques de trajet. Compatible VPN actif (fallback DNS local sur `en0`).
-- **Hors Wi-Fi du train (4G/5G, TER, rames sans Wi-Fi)** : détection automatique du trajet en cours via Calendrier Apple (`EventKit`) et retards en temps réel depuis le flux public SNCF GTFS-RT (`transport.data.gouv.fr`, sans clé API), également fusionnés à bord si le routeur du train est en retard.
-- **Calendrier Apple & alertes** : extrait automatiquement voiture, place, badge de classe et gare de descente (bascule *Mon trajet / Trajet global*), alerte 10 min avant votre arrêt, lancement au démarrage et vérification des mises à jour GitHub Releases.
-- **Discrète** : icône vectorielle dédiée avec option *Masquer hors trajet* dans les réglages (relancer l'app la réaffiche à tout moment).
+- **Vue 3D à l'échelle** : modèles SceneKit interactifs pour TGV INOUI, OUIGO et Intercités (y compris les TGV en Unité Multiple), avec repères en direct pour votre place, la voiture-bar et le chariot.
+- **Carte ferroviaire hors ligne** : carte de France en mode sombre avec position GPS, tracé ferroviaire et villes — fonctionne 100 % hors ligne sur le Wi-Fi du train.
+- **Télémétrie & services à bord** : vitesse GPS, timeline des gares avec position en direct et durées d'arrêt, radar Wi-Fi, météo à destination, affluence et carte du bar, points d'intérêt proches, correspondances et statistiques de trajet. Compatible VPN actif.
+- **Suivi hors Wi-Fi** : détecte automatiquement votre trajet via Calendrier Apple (`EventKit`) avec les retards SNCF GTFS-RT en direct (`transport.data.gouv.fr`, sans clé API), également fusionnés à bord si le routeur du train est en retard.
+- **Calendrier & alertes** : détecte voiture, place, classe et gare de descente (*Mon trajet / Trajet global*), alertes avant l'arrivée et indemnisation retard, lancement au démarrage et mises à jour.
+- **Discrète** : icône monochrome dédiée dans la barre des menus, formats d'affichage personnalisables et masquage automatique hors trajet en option.
 
 ## Compilation depuis les sources
 

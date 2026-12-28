@@ -13,7 +13,9 @@ actor SNCFRealtimeFeed {
     private let session: URLSession
     private var cachedData: Data?
     private var cachedAt: Date?
+    private var inFlightFetch: Task<Data?, Never>?
     private let cacheTTL: TimeInterval = 90
+    private let staleCacheMaxAge: TimeInterval = 900
 
     init() {
         let config = URLSessionConfiguration.ephemeral
@@ -39,20 +41,39 @@ actor SNCFRealtimeFeed {
         if let cachedData, let cachedAt, Date().timeIntervalSince(cachedAt) < cacheTTL {
             return cachedData
         }
-        do {
-            let (data, response) = try await session.data(from: feedURL)
-            guard let http = response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode),
-                  !data.isEmpty,
-                  data.count <= 15_000_000 else {
-                return cachedData
+        if let inFlightFetch {
+            return await inFlightFetch.value
+        }
+
+        let url = feedURL
+        let session = self.session
+        let task = Task<Data?, Never> {
+            do {
+                let (data, response) = try await session.data(from: url)
+                guard let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      !data.isEmpty,
+                      data.count <= 15_000_000 else {
+                    return nil
+                }
+                return data
+            } catch {
+                return nil
             }
-            cachedData = data
+        }
+        inFlightFetch = task
+        let fetched = await task.value
+        inFlightFetch = nil
+
+        if let fetched {
+            cachedData = fetched
             cachedAt = Date()
-            return data
-        } catch {
+            return fetched
+        }
+        if let cachedData, let cachedAt, Date().timeIntervalSince(cachedAt) < staleCacheMaxAge {
             return cachedData
         }
+        return nil
     }
 }
 

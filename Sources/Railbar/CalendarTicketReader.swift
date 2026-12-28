@@ -27,6 +27,12 @@ enum CalendarAccessState: Equatable, Sendable {
     case denied
 }
 
+struct CalendarSeatCandidate: Sendable, Equatable {
+    let info: CalendarSeatInfo
+    let startDate: Date
+    let endDate: Date
+}
+
 enum CalendarTicketParser {
     /// Extracts coach, seat, class, optional PNR reference, and matching origin/destination stops from a Calendar event.
     static func parse(
@@ -117,6 +123,47 @@ enum CalendarTicketParser {
             }
         }
         return found
+    }
+
+    /// Selects the most relevant Calendar ticket when a passenger has split tickets on the same train
+    /// (e.g. Montpellier → Toulouse + Toulouse → Bordeaux with a seat change at Toulouse).
+    static func selectActiveSeat(
+        candidates: [CalendarSeatCandidate],
+        stops: [TrainStop],
+        nextStopIndex: Int?,
+        now: Date = Date()
+    ) -> CalendarSeatInfo? {
+        guard !candidates.isEmpty else { return nil }
+        if candidates.count == 1 { return candidates[0].info }
+
+        func stopIdx(_ code: String?) -> Int? {
+            guard let code else { return nil }
+            return stops.firstIndex { $0.code.caseInsensitiveCompare(code) == .orderedSame }
+        }
+
+        // 1. Prefer the ticket whose physical route segment covers the train's live nextStopIndex
+        if let nextIdx = nextStopIndex, !stops.isEmpty {
+            let physicallyActive = candidates.filter { cand in
+                let orig = stopIdx(cand.info.originCode) ?? 0
+                let dest = stopIdx(cand.info.destinationCode) ?? (stops.count - 1)
+                if nextIdx == 0 {
+                    return orig == 0
+                }
+                return orig < nextIdx && nextIdx <= dest
+            }
+            if let match = physicallyActive.first {
+                return match.info
+            }
+        }
+
+        // 2. Fallback to scheduled time overlap
+        let sorted = candidates.sorted { a, b in
+            let aOngoing = (a.startDate <= now && a.endDate >= now)
+            let bOngoing = (b.startDate <= now && b.endDate >= now)
+            if aOngoing != bOngoing { return aOngoing }
+            return abs(a.startDate.timeIntervalSince(now)) < abs(b.startDate.timeIntervalSince(now))
+        }
+        return sorted.first?.info
     }
 
     static func matchesTrain(
@@ -341,14 +388,8 @@ final class CalendarTicketReader {
             .flatMap { $0.allSatisfy(\.isNumber) ? $0 : nil }
         let stopLabels = snapshot.stops.map(\.label)
 
-        let sorted = events.sorted { a, b in
-            let aOngoing = (a.startDate <= now && a.endDate >= now)
-            let bOngoing = (b.startDate <= now && b.endDate >= now)
-            if aOngoing != bOngoing { return aOngoing }
-            return abs(a.startDate.timeIntervalSince(now)) < abs(b.startDate.timeIntervalSince(now))
-        }
-
-        for event in sorted {
+        var candidates: [CalendarSeatCandidate] = []
+        for event in events {
             guard CalendarTicketParser.matchesTrain(
                 title: event.title,
                 notes: event.notes,
@@ -365,11 +406,21 @@ final class CalendarTicketReader {
                 location: event.location,
                 stops: snapshot.stops
             ) {
-                return (.authorized, info)
+                candidates.append(CalendarSeatCandidate(
+                    info: info,
+                    startDate: event.startDate,
+                    endDate: event.endDate
+                ))
             }
         }
 
-        return (.authorized, nil)
+        let selected = CalendarTicketParser.selectActiveSeat(
+            candidates: candidates,
+            stops: snapshot.stops,
+            nextStopIndex: snapshot.nextStopIndex,
+            now: now
+        )
+        return (.authorized, selected)
     }
 
     /// Finds a train journey currently in progress or upcoming within the user's chosen lookahead window.

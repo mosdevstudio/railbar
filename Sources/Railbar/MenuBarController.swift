@@ -1,10 +1,26 @@
 import AppKit
 import SwiftUI
 import Observation
+#if DEBUG
+import SceneKit
+#endif
 
 private final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+}
+
+private struct PopoverRootView: View {
+    let tracker: TrainTracker
+
+    var body: some View {
+        TrainPopoverView(tracker: tracker)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.11), lineWidth: 1)
+            )
+    }
 }
 
 @MainActor
@@ -12,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let tracker = TrainTracker()
     private var statusItem: NSStatusItem?
     private var panel: FloatingPanel?
-    private var hostingController: NSHostingController<AnyView>?
+    private var hostingController: NSHostingController<PopoverRootView>?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
     private var isVisible: Bool = false
@@ -24,6 +40,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
         setupPanel()
         observeMenuBarTitle()
+        #if DEBUG
+        if let captureArg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--capture=") }) {
+            let outputPath = String(captureArg.dropFirst("--capture=".count))
+            scheduleDebugCapture(to: outputPath)
+        }
+        #endif
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        tracker.stopPolling()
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+            self.globalClickMonitor = nil
+        }
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -168,16 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Floating Panel
 
     private func setupPanel() {
-        let rootView = AnyView(
-            TrainPopoverView(tracker: tracker)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.11), lineWidth: 1)
-                )
-        )
-
-        let controller = NSHostingController(rootView: rootView)
+        let controller = NSHostingController(rootView: PopoverRootView(tracker: tracker))
         controller.view.wantsLayer = true
         controller.view.layer?.backgroundColor = NSColor.clear.cgColor
         hostingController = controller
@@ -251,12 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             width: panel.frame.width,
             height: newHeight
         )
-
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.22
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.2, 1.0)
-            panel.animator().setFrame(next, display: true)
-        }
+        panel.setFrame(next, display: true)
     }
 
     private func anchorXFraction(for panelFrame: NSRect) -> CGFloat {
@@ -267,14 +287,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return min(max(raw, 0.08), 0.92)
     }
 
-    private func applyAnchorPoint(_ point: CGPoint, to layer: CALayer) {
-        let oldOrigin = layer.frame.origin
-        layer.anchorPoint = point
-        let newOrigin = layer.frame.origin
-        layer.position = CGPoint(
-            x: layer.position.x - (newOrigin.x - oldOrigin.x),
-            y: layer.position.y - (newOrigin.y - oldOrigin.y)
-        )
+    /// Scales a layer around an arbitrary point without mutating AppKit's managed `anchorPoint`.
+    private func scaleTransform(_ scale: CGFloat, around point: CGPoint) -> CATransform3D {
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, point.x, point.y, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        t = CATransform3DTranslate(t, -point.x, -point.y, 0)
+        return t
+    }
+
+    private func topAnchorPoint(in layer: CALayer, for panelFrame: NSRect) -> CGPoint {
+        let anchorX = anchorXFraction(for: panelFrame)
+        let x = anchorX * layer.bounds.width
+        // `layer.transform` applies in the unflipped macOS window superlayer (y=0 bottom, y=height top).
+        let y = layer.bounds.height
+        return CGPoint(x: x, y: y)
     }
 
     private func showPanel() {
@@ -296,21 +323,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if let layer = panel.contentView?.layer {
             layer.removeAllAnimations()
-            let anchorX = anchorXFraction(for: finalFrame)
-            applyAnchorPoint(CGPoint(x: anchorX, y: 1.0), to: layer)
-
+            let anchor = topAnchorPoint(in: layer, for: finalFrame)
             let easeOutCubic = CAMediaTimingFunction(controlPoints: 0.215, 0.61, 0.355, 1.0)
 
-            let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = 0.86
-            scale.toValue = 1.0
+            let transform = CABasicAnimation(keyPath: "transform")
+            transform.fromValue = scaleTransform(0.86, around: anchor)
+            transform.toValue = CATransform3DIdentity
 
             let opacity = CABasicAnimation(keyPath: "opacity")
             opacity.fromValue = 0.0
             opacity.toValue = 1.0
 
             let group = CAAnimationGroup()
-            group.animations = [scale, opacity]
+            group.animations = [transform, opacity]
             group.duration = 0.26
             group.timingFunction = easeOutCubic
             group.fillMode = .backwards
@@ -341,21 +366,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if let layer = panel.contentView?.layer {
             layer.removeAllAnimations()
-            let anchorX = anchorXFraction(for: panel.frame)
-            applyAnchorPoint(CGPoint(x: anchorX, y: 1.0), to: layer)
-
+            let anchor = topAnchorPoint(in: layer, for: panel.frame)
             let easeInCubic = CAMediaTimingFunction(controlPoints: 0.55, 0.055, 0.675, 0.19)
 
-            let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = 1.0
-            scale.toValue = 0.88
+            let transform = CABasicAnimation(keyPath: "transform")
+            transform.fromValue = CATransform3DIdentity
+            transform.toValue = scaleTransform(0.88, around: anchor)
 
             let opacity = CABasicAnimation(keyPath: "opacity")
             opacity.fromValue = 1.0
             opacity.toValue = 0.0
 
             let group = CAAnimationGroup()
-            group.animations = [scale, opacity]
+            group.animations = [transform, opacity]
             group.duration = 0.17
             group.timingFunction = easeInCubic
             group.fillMode = .forwards
@@ -367,9 +390,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.17) { [weak self] in
             guard let self, self.animationToken == token else { return }
             panel.orderOut(nil)
-            panel.contentView?.layer?.removeAllAnimations()
-            panel.contentView?.layer?.opacity = 1.0
-            panel.contentView?.layer?.transform = CATransform3DIdentity
+            if let layer = panel.contentView?.layer {
+                layer.removeAllAnimations()
+                layer.opacity = 1.0
+                layer.transform = CATransform3DIdentity
+            }
             self.isAnimating = false
         }
     }
@@ -415,4 +440,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             localKeyMonitor = nil
         }
     }
+
+    #if DEBUG
+    private func scheduleDebugCapture(to outputPath: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            self.tracker.stopPolling()
+            self.showPanel()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                guard let self, let contentView = self.panel?.contentView else {
+                    NSApp.terminate(nil)
+                    return
+                }
+                contentView.layoutSubtreeIfNeeded()
+                let bounds = contentView.bounds
+                let scale: CGFloat = 2.0
+                let pixelW = Int((bounds.width * scale).rounded())
+                let pixelH = Int((bounds.height * scale).rounded())
+
+                guard let rep = NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pixelW,
+                    pixelsHigh: pixelH,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ) else {
+                    NSApp.terminate(nil)
+                    return
+                }
+                rep.size = bounds.size
+                contentView.cacheDisplay(in: bounds, to: rep)
+
+                // Composite live SceneKit 3D viewport snapshot (Metal layer isn't captured by cacheDisplay)
+                if let scnView = Self.findSCNView(in: contentView) {
+                    let scnSnapshot = scnView.snapshot()
+                    let rawRect = scnView.convert(scnView.bounds, to: contentView)
+                    let drawY = contentView.isFlipped ? (bounds.height - rawRect.maxY) : rawRect.origin.y
+                    let scnRect = NSRect(x: rawRect.origin.x, y: drawY, width: rawRect.width, height: rawRect.height)
+                    NSGraphicsContext.saveGraphicsState()
+                    if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+                        NSGraphicsContext.current = ctx
+                        NSBezierPath(roundedRect: scnRect, xRadius: 10, yRadius: 10).addClip()
+                        scnSnapshot.draw(in: scnRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                    }
+                    NSGraphicsContext.restoreGraphicsState()
+                }
+
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: outputPath))
+                }
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
+    private static func findSCNView(in view: NSView) -> SCNView? {
+        if let scn = view as? SCNView { return scn }
+        for sub in view.subviews {
+            if let found = findSCNView(in: sub) { return found }
+        }
+        return nil
+    }
+    #endif
 }

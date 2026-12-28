@@ -438,4 +438,294 @@ struct RailbarTests {
         #expect(UpdateChecker.parseUpdate(from: json, currentVersion: "1.2.0") == nil)
         #expect(UpdateChecker.parseUpdate(from: json, currentVersion: "2.0.0") == nil)
     }
+
+    @Test("Decodes station stop dwell duration from arrival/departure or explicit duration")
+    func decodeStopDwellDuration() throws {
+        let json = """
+        {
+          "number": "6115",
+          "stops": [
+            {
+              "code": "FRLPD",
+              "label": "Lyon Part-Dieu",
+              "arrival": { "date": "2026-12-28T10:00:00+01:00" },
+              "departure": { "date": "2026-12-28T10:05:00+01:00" }
+            },
+            {
+              "code": "FRAVG",
+              "label": "Avignon TGV",
+              "theoricDate": "2026-12-28T11:04:00+01:00",
+              "duration": 180
+            },
+            {
+              "code": "FRMSC",
+              "label": "Marseille Saint-Charles",
+              "theoricDate": "2026-12-28T11:40:00+01:00",
+              "duration": 4
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let details = try JSONDecoder().decode(TrainDetailsResponse.self, from: json)
+        #expect(details.stops[0].dwellMinutes == 5)
+        #expect(details.stops[1].dwellMinutes == 3)
+        #expect(details.stops[2].dwellMinutes == 4)
+    }
+
+    @Test("Computes window side (left/right) for nearby POI relative to train heading")
+    func nearbyPOIWindowSide() {
+        let poiJSON = """
+        {"pois": [{"name": "Viaduc de Garabit", "coordinates": {"latitude": 45.0, "longitude": 4.1}}]}
+        """.data(using: .utf8)!
+        let poi = NearbyPOI.parse(from: poiJSON)
+        #expect(poi?.latitude == 45.0)
+        #expect(poi?.longitude == 4.1)
+
+        // Train at (45.0, 4.0) heading North (0°): POI to the East (45.0, 4.1) is on the right
+        #expect(poi?.windowSide(fromLatitude: 45.0, longitude: 4.0, heading: 0) == .right)
+        // Heading South (180°): same POI is on the left
+        #expect(poi?.windowSide(fromLatitude: 45.0, longitude: 4.0, heading: 180) == .left)
+        // Heading directly East (90°): POI is dead ahead -> nil
+        #expect(poi?.windowSide(fromLatitude: 45.0, longitude: 4.0, heading: 90) == nil)
+    }
+
+    @Test("Evaluates SNCF G30 delay guarantee eligibility and formats claim summary")
+    func g30DelayGuarantee() {
+        #expect(!G30Claim.isEligible(delayMinutes: 29))
+        #expect(G30Claim.isEligible(delayMinutes: 30))
+        #expect(G30Claim.isEligible(delayMinutes: 45))
+        #expect(G30Claim.compensationPercent(for: 29) == nil)
+        #expect(G30Claim.compensationPercent(for: 30) == 25)
+        #expect(G30Claim.compensationPercent(for: 120) == 50)
+        #expect(G30Claim.compensationPercent(for: 180) == 75)
+        #expect(G30Claim.claimURLFR.absoluteString.hasSuffix("demande-et-reclamation/?path=%2FTR"))
+        #expect(G30Claim.claimURLEN.absoluteString.hasSuffix("request-and-claim/?path=%2FTR"))
+
+        let summary = G30Claim.summaryText(
+            trainLabel: "TGV INOUI 6115",
+            origin: "Paris Gare de Lyon",
+            destination: "Avignon TGV",
+            date: Date(timeIntervalSince1970: 1_798_416_000),
+            delayMinutes: 35,
+            bookingReference: "ABC123"
+        )
+        #expect(summary.contains("TGV INOUI 6115"))
+        #expect(summary.contains("Paris Gare de Lyon → Avignon TGV"))
+        #expect(summary.contains("+35 min"))
+        #expect(summary.contains("ABC123"))
+    }
+
+    @Test("Rejects invalid dwell durations, null-island POI coordinates, and parses fractional ISO8601")
+    func defensiveParsingEdgeCases() throws {
+        let stopJSON = """
+        {
+          "number": "6115",
+          "stops": [
+            {
+              "code": "A",
+              "label": "Zero",
+              "theoricDate": "2026-12-28T10:00:00.250Z",
+              "duration": 0
+            },
+            {
+              "code": "B",
+              "label": "Corrupt",
+              "theoricDate": "2026-12-28T11:00:00+01:00",
+              "duration": 99999
+            }
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let details = try JSONDecoder().decode(TrainDetailsResponse.self, from: stopJSON)
+        #expect(details.stops[0].theoricDate != nil)
+        #expect(details.stops[0].dwellMinutes == nil)
+        #expect(details.stops[1].dwellMinutes == nil)
+
+        let nullIslandPOI = NearbyPOI.parse(from: #"{"name":"Bad","latitude":0,"longitude":0}"#.data(using: .utf8)!)
+        #expect(nullIslandPOI?.latitude == nil)
+        #expect(nullIslandPOI?.longitude == nil)
+
+        let outOfBoundsPOI = NearbyPOI.parse(from: #"{"name":"OOB","latitude":120,"longitude":4.0}"#.data(using: .utf8)!)
+        #expect(outOfBoundsPOI?.latitude == nil)
+        #expect(outOfBoundsPOI?.windowSide(fromLatitude: 45.0, longitude: 4.0, heading: 0) == nil)
+    }
+
+    @Test("Keeps unreached stops active when train is stalled with lagging router times and GTFS-RT delay")
+    func stalledTrainWithLaggingRouterTimes() {
+        let iso = ISO8601DateFormatter()
+        let now = iso.date(from: "2026-12-28T19:47:00+01:00")!
+        let stops = [
+            TrainStop(
+                code: "FRNAR",
+                label: "Narbonne",
+                theoricDate: iso.date(from: "2026-12-28T18:00:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T18:10:00+01:00"),
+                isDelayed: true,
+                delayMinutes: 10,
+                progress: StopProgress(progressPercentage: 30, traveledDistance: 18_000, remainingDistance: 42_000)
+            ),
+            TrainStop(
+                code: "FRCAR",
+                label: "Carcassonne",
+                theoricDate: iso.date(from: "2026-12-28T18:31:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T18:41:00+01:00"),
+                isDelayed: true,
+                delayMinutes: 10,
+                progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 91_000)
+            ),
+            TrainStop(
+                code: "FRXYT",
+                label: "Toulouse Matabiau",
+                theoricDate: iso.date(from: "2026-12-28T19:16:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T19:26:00+01:00"),
+                isDelayed: true,
+                delayMinutes: 10,
+                progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 50_000)
+            ),
+            TrainStop(
+                code: "FRMON",
+                label: "Montauban",
+                theoricDate: iso.date(from: "2026-12-28T19:58:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T20:08:00+01:00"),
+                isDelayed: true,
+                delayMinutes: 10
+            )
+        ]
+
+        let details = TrainDetailsResponse(number: "4764", carrier: "INTERCITÉS", stops: stops)
+        let built = TrainSnapshot.build(gps: nil, details: details, connection: nil, portalKind: .intercites, now: now)
+        #expect(built.nextStop?.label == "Carcassonne")
+
+        let merged = built.applyingRealtimeDelay(90)
+        #expect(merged.nextStop?.label == "Carcassonne")
+        #expect(merged.stops[0].delayMinutes == 10) // Narbonne already passed
+        #expect(merged.stops[1].delayMinutes == 90) // Carcassonne updated to +90'
+        #expect(merged.stops[2].delayMinutes == 90) // Toulouse updated to +90'
+        #expect(merged.stops[3].delayMinutes == 90) // Montauban updated to +90'
+    }
+
+    @Test("Uses live GPS projection when onboard router hallucinates 100% progress on unreached stops")
+    func gpsOverridesHallucinatedRouterProgress() {
+        let iso = ISO8601DateFormatter()
+        let now = iso.date(from: "2026-12-28T19:53:00+01:00")!
+        let stops = [
+            TrainStop(
+                code: "FRXNA",
+                label: "Narbonne",
+                theoricDate: iso.date(from: "2026-12-28T18:00:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T18:10:00+01:00"),
+                isDelayed: true,
+                delayMinutes: 10,
+                latitude: 43.1906,
+                longitude: 3.0057,
+                progress: StopProgress(progressPercentage: 100, traveledDistance: 52_964, remainingDistance: 0)
+            ),
+            TrainStop(
+                code: "FRCCF",
+                label: "Carcassonne",
+                theoricDate: iso.date(from: "2026-12-28T18:31:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T18:41:00+01:00"),
+                isDelayed: true,
+                delayMinutes: 10,
+                latitude: 43.2180,
+                longitude: 2.3518,
+                progress: StopProgress(progressPercentage: 100, traveledDistance: 84_514, remainingDistance: 0)
+            ),
+            TrainStop(
+                code: "FRXYT",
+                label: "Toulouse Matabiau",
+                theoricDate: iso.date(from: "2026-12-28T19:16:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T19:26:00+01:00"),
+                isDelayed: true,
+                delayMinutes: 10,
+                latitude: 43.6112,
+                longitude: 1.4536,
+                progress: StopProgress(progressPercentage: 44.7, traveledDistance: 122_955, remainingDistance: 152_132)
+            ),
+            TrainStop(
+                code: "FRXMW",
+                label: "Montauban Ville Bourbon",
+                theoricDate: iso.date(from: "2026-12-28T19:58:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T20:08:00+01:00"),
+                isDelayed: true,
+                delayMinutes: 10,
+                latitude: 44.0144,
+                longitude: 1.3415,
+                progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 107_851)
+            )
+        ]
+
+        // Real GPS between Narbonne and Carcassonne
+        let gps = TrainGPSResponse(
+            success: true,
+            fix: 3,
+            timestamp: FlexibleDouble(now.timeIntervalSince1970),
+            latitude: FlexibleDouble(43.208609),
+            longitude: FlexibleDouble(2.866308),
+            altitude: FlexibleDouble(35),
+            speed: FlexibleDouble(22.9),
+            heading: nil
+        )
+        let details = TrainDetailsResponse(number: "4764", carrier: "INTERCITÉS", stops: stops)
+        let snap = TrainSnapshot.build(gps: gps, details: details, connection: nil, portalKind: .intercites, now: now)
+            .applyingRealtimeDelay(90)
+
+        #expect(snap.nextStop?.label == "Carcassonne")
+        #expect(snap.stops[0].delayMinutes == 10) // Narbonne passed
+        #expect(snap.stops[1].delayMinutes == 90) // Carcassonne upcoming (+90')
+        #expect(snap.stops[2].delayMinutes == 90) // Toulouse upcoming (+90')
+        #expect(snap.stops[3].delayMinutes == 90) // Montauban upcoming (+90')
+
+        // Personal leg Narbonne -> Toulouse must NOT report 100% when GPS is still before Carcassonne
+        let personal = snap.personalMetrics(originCode: "FRXNA", destinationCode: "FRXYT")
+        #expect(personal != nil)
+        #expect((personal?.progressPercent ?? 100) < 90)
+        #expect((personal?.remainingDistanceKm ?? 0) > 50)
+    }
+
+    @Test("Selects the physically active split ticket on the same delayed train")
+    func selectActiveSplitTicket() {
+        let iso = ISO8601DateFormatter()
+        let now = iso.date(from: "2026-12-28T20:00:00+01:00")!
+        let stops = [
+            TrainStop(code: "FRMPL", label: "Montpellier Saint-Roch", theoricDate: nil, realDate: nil),
+            TrainStop(code: "FRCCF", label: "Carcassonne", theoricDate: nil, realDate: nil),
+            TrainStop(code: "FRXYT", label: "Toulouse Matabiau", theoricDate: nil, realDate: nil),
+            TrainStop(code: "FRXMW", label: "Montauban", theoricDate: nil, realDate: nil),
+            TrainStop(code: "FRBOJ", label: "Bordeaux Saint-Jean", theoricDate: nil, realDate: nil)
+        ]
+
+        let ticket1 = CalendarSeatCandidate(
+            info: CalendarSeatInfo(coachNumber: 5, seatNumber: "22", travelClass: "2", originCode: "FRMPL", destinationCode: "FRXYT", eventTitle: "Montpellier → Toulouse"),
+            startDate: iso.date(from: "2026-12-28T17:11:00+01:00")!,
+            endDate: iso.date(from: "2026-12-28T19:16:00+01:00")!
+        )
+        let ticket2 = CalendarSeatCandidate(
+            info: CalendarSeatInfo(coachNumber: 1, seatNumber: "95", travelClass: "1", originCode: "FRXYT", destinationCode: "FRBOJ", eventTitle: "Toulouse → Bordeaux"),
+            startDate: iso.date(from: "2026-12-28T19:22:00+01:00")!,
+            endDate: iso.date(from: "2026-12-28T21:52:00+01:00")!
+        )
+
+        // At 20:00 with +90' delay, train is still before Carcassonne (idx 1) -> must keep Ticket 1 (Montpellier -> Toulouse)
+        let beforeToulouse = CalendarTicketParser.selectActiveSeat(
+            candidates: [ticket2, ticket1],
+            stops: stops,
+            nextStopIndex: 1,
+            now: now
+        )
+        #expect(beforeToulouse?.coachNumber == 5)
+        #expect(beforeToulouse?.destinationCode == "FRXYT")
+
+        // Once train passes Toulouse (nextStopIndex = 3, Montauban) -> switches to Ticket 2 (Toulouse -> Bordeaux)
+        let afterToulouse = CalendarTicketParser.selectActiveSeat(
+            candidates: [ticket2, ticket1],
+            stops: stops,
+            nextStopIndex: 3,
+            now: now
+        )
+        #expect(afterToulouse?.coachNumber == 1)
+        #expect(afterToulouse?.destinationCode == "FRBOJ")
+    }
 }

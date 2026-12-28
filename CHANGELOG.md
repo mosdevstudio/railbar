@@ -2,6 +2,18 @@
 
 All notable changes to Railbar are documented in this file.
 
+## [1.6.0] - 2026-12-28
+
+### Added
+- **Delay compensation (G30)**: notifies from `+30 min` delay and shows an in-popover banner with the refund tier (`25%` / `50%` / `75%`) to copy trip details and open the SNCF claim portal in one click.
+- **Station dwell durations**: shows how long the train stops at each intermediate station (`⏸ X'`), along with delayed-stop badges on passed stops.
+- **Live GPS timeline dot**: displays a glowing white dot moving smoothly along the stops timeline based on live GPS position.
+- **Window-side POI indicator**: displays `← LEFT` / `RIGHT →` (`← GAUCHE` / `DROITE →`) next to nearby landmarks in the *Stats* tab.
+
+### Improved
+- **GPS-based next-stop tracking & Calendar matching**: relies on live GPS position over lagging onboard router clocks, and matches Apple Calendar tickets to the active route segment during delays.
+- **Stability, security & UI polish**: hardened onboard portal requests, smoother popover resizing without visual jumps, cleaner missing-Calendar button, and Reduce Motion support.
+
 ## [1.5.1] - 2026-12-25
 
 ### Improved

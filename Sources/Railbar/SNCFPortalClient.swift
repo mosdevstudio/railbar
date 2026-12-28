@@ -204,7 +204,6 @@ struct SNCFPortalClient: Sendable {
     }
 
     private func postCurl(host: String, ip: String, path: String, body: Data) async -> Data? {
-        let jsonString = String(data: body, encoding: .utf8) ?? "{}"
         return await Task.detached(priority: .utility) {
             Self.runCommand(
                 "/usr/bin/curl",
@@ -218,10 +217,11 @@ struct SNCFPortalClient: Sendable {
                     "-X", "POST",
                     "-H", "Content-Type: application/json",
                     "-H", "Accept: application/json",
-                    "-d", jsonString,
+                    "--data-binary", "@-",
                     "--",
                     "https://\(host)/router/api/\(path)"
-                ]
+                ],
+                stdinData: body
             )
         }.value
     }
@@ -250,7 +250,9 @@ struct SNCFPortalClient: Sendable {
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  data.count <= 2_097_152 else {
                 return nil
             }
             return try JSONDecoder().decode(T.self, from: data)
@@ -349,7 +351,11 @@ struct SNCFPortalClient: Sendable {
         return false
     }
 
-    private static func runCommand(_ executable: String, arguments: [String]) -> Data? {
+    private static func runCommand(
+        _ executable: String,
+        arguments: [String],
+        stdinData: Data? = nil
+    ) -> Data? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -358,12 +364,23 @@ struct SNCFPortalClient: Sendable {
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
 
+        var stdinPipe: Pipe?
+        if stdinData != nil {
+            let pipe = Pipe()
+            process.standardInput = pipe
+            stdinPipe = pipe
+        }
+
         do {
             try process.run()
+            if let stdinData, let stdinPipe {
+                stdinPipe.fileHandleForWriting.write(stdinData)
+                try? stdinPipe.fileHandleForWriting.close()
+            }
             // Drain stdout before waiting to avoid pipe buffer deadlocks on large responses.
             let data = stdout.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
-            guard process.terminationStatus == 0 else { return nil }
+            guard process.terminationStatus == 0, data.count <= 2_097_152 else { return nil }
             return data
         } catch {
             return nil

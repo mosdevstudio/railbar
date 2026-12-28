@@ -5,8 +5,14 @@ import ServiceManagement
 @MainActor
 final class ArrivalNotifier {
     private var notifiedKey: String?
+    private var notifiedG30Key: String?
+
+    private var canUseNotificationCenter: Bool {
+        Bundle.main.bundleIdentifier != nil
+    }
 
     func requestPermissionIfNeeded() {
+        guard canUseNotificationCenter else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
@@ -17,7 +23,7 @@ final class ArrivalNotifier {
         destinationLabel: String,
         remainingSeconds: TimeInterval?
     ) {
-        guard enabled, let remaining = remainingSeconds else { return }
+        guard enabled, canUseNotificationCenter, let remaining = remainingSeconds, remaining.isFinite else { return }
         let minutes = Int((remaining / 60.0).rounded())
         guard minutes > 0 && minutes <= 10 else { return }
 
@@ -38,8 +44,35 @@ final class ArrivalNotifier {
         UNUserNotificationCenter.current().add(request)
     }
 
+    /// Fires a one-shot macOS notification when arrival delay reaches the SNCF G30 threshold (>= 30 min).
+    func checkAndNotifyG30(
+        enabled: Bool,
+        trainLabel: String,
+        destinationLabel: String,
+        delayMinutes: Int
+    ) {
+        guard enabled, canUseNotificationCenter, G30Claim.isEligible(delayMinutes: delayMinutes) else { return }
+
+        let key = "\(trainLabel)-\(destinationLabel)"
+        guard notifiedG30Key != key else { return }
+        notifiedG30Key = key
+
+        let content = UNMutableNotificationContent()
+        content.title = L10n.g30NotifTitle
+        content.body = L10n.g30NotifBody(trainLabel, delay: delayMinutes, destination: destinationLabel)
+        content.sound = .default
+
+        let request = UNNotificationRequest(
+            identifier: "railbar-g30-\(key)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request)
+    }
+
     func reset() {
         notifiedKey = nil
+        notifiedG30Key = nil
     }
 }
 

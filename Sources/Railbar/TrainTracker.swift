@@ -87,20 +87,23 @@ final class TrainTracker {
     var maxObservedCoach: Int = 0
     var isPopoverPresented: Bool = false
     var layoutPulse: Int = 0
+    @ObservationIgnored var onDismissPanel: (() -> Void)?
 
-    private let client = SNCFPortalClient()
-    private let calendarReader = CalendarTicketReader()
-    private let realtimeFeed = SNCFRealtimeFeed()
-    private let notifier = ArrivalNotifier()
-    private let updateChecker = UpdateChecker()
-    private var pollingTask: Task<Void, Never>?
-    private var hasSyncedCalendarForTrain: String?
-    private var loadedGraphForTrain: String?
-    private var lastAuxFetchAt: Date?
-    private var lastTrainboardStation: String?
-    private let demoKind: SNCFPortalKind?
-    private let demoDoubleConsist: Bool
-    private var demoTick: Int = 0
+    @ObservationIgnored private let client = SNCFPortalClient()
+    @ObservationIgnored private let calendarReader = CalendarTicketReader()
+    @ObservationIgnored private let realtimeFeed = SNCFRealtimeFeed()
+    @ObservationIgnored private let notifier = ArrivalNotifier()
+    @ObservationIgnored private let updateChecker = UpdateChecker()
+    @ObservationIgnored private var pollingTask: Task<Void, Never>?
+    @ObservationIgnored private var hasSyncedCalendarForTrain: String?
+    @ObservationIgnored private var lastCalendarSyncStopIndex: Int?
+    @ObservationIgnored private var loadedGraphForTrain: String?
+    @ObservationIgnored private var lastAuxFetchAt: Date?
+    @ObservationIgnored private var lastTrainboardStation: String?
+    @ObservationIgnored private let demoKind: SNCFPortalKind?
+    @ObservationIgnored private let demoDoubleConsist: Bool
+    @ObservationIgnored private var demoTick: Int = 0
+    @ObservationIgnored private var isRefreshing: Bool = false
 
     var effectiveCoachNumber: Int? {
         calendarSeat?.coachNumber ?? dossierTicket?.coachNumber
@@ -170,6 +173,11 @@ final class TrainTracker {
         launchAtLoginEnabled = LaunchAtLogin.isEnabled
     }
 
+    func stopPolling() {
+        pollingTask?.cancel()
+        pollingTask = nil
+    }
+
     func startPolling() {
         pollingTask?.cancel()
         pollingTask = Task { [weak self] in
@@ -188,6 +196,10 @@ final class TrainTracker {
     }
 
     func refreshNow() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+
         if let demoKind {
             applyDemoSnapshot(kind: demoKind)
             return
@@ -204,11 +216,16 @@ final class TrainTracker {
 
             if hasSyncedCalendarForTrain != snapshot.trainLabel {
                 hasSyncedCalendarForTrain = snapshot.trainLabel
+                lastCalendarSyncStopIndex = snapshot.nextStopIndex
                 tripStats = TripStats()
                 tripStats.record(snapshot: snapshot)
                 maxObservedCoach = 0
                 reverseConsistOrder = false
                 notifier.reset()
+                await syncCalendarSeat(for: snapshot)
+            } else if lastCalendarSyncStopIndex != snapshot.nextStopIndex {
+                // Re-evaluate split tickets on the same train when passing a station (e.g. seat/coach change)
+                lastCalendarSyncStopIndex = snapshot.nextStopIndex
                 await syncCalendarSeat(for: snapshot)
             }
 
@@ -429,6 +446,12 @@ final class TrainTracker {
             destinationLabel: metrics.destinationLabel,
             remainingSeconds: metrics.remainingTime
         )
+        notifier.checkAndNotifyG30(
+            enabled: arrivalAlertEnabled,
+            trainLabel: snapshot.trainLabel,
+            destinationLabel: metrics.destinationLabel,
+            delayMinutes: metrics.delayMinutes
+        )
     }
 
     // MARK: - CLI Demo Mode (--demo / --demo=intercites / --demo=ouigo)
@@ -458,16 +481,18 @@ final class TrainTracker {
             stops = [
                 TrainStop(code: "FRBOJ", label: "Bordeaux Saint-Jean", theoricDate: t(-52), realDate: t(-52),
                           latitude: 44.8258, longitude: -0.5567,
-                          progress: StopProgress(progressPercentage: 100, traveledDistance: 118_000, remainingDistance: 0)),
+                          progress: StopProgress(progressPercentage: 72, traveledDistance: 118_000, remainingDistance: 46_000)),
                 TrainStop(code: "FRAGF", label: "Agen", theoricDate: t(18), realDate: t(23), isDelayed: true, delayMinutes: 5,
                           latitude: 44.2079, longitude: 0.6208,
-                          progress: StopProgress(progressPercentage: 62, traveledDistance: 0, remainingDistance: 46_000)),
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 68_000),
+                          dwellMinutes: 3),
                 TrainStop(code: "FRXYT", label: "Toulouse Matabiau", theoricDate: t(89), realDate: t(94), isDelayed: true, delayMinutes: 5,
                           latitude: 43.6111, longitude: 1.4536,
-                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 68_000)),
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 404_000),
+                          dwellMinutes: 6),
                 TrainStop(code: "FRMSC", label: "Marseille Saint-Charles", theoricDate: t(285), realDate: t(290), isDelayed: true, delayMinutes: 5,
                           latitude: 43.3027, longitude: 5.3806,
-                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 404_000))
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 0))
             ]
             route = stops.compactMap { s in
                 guard let lat = s.latitude, let lon = s.longitude else { return nil }
@@ -480,16 +505,18 @@ final class TrainTracker {
             stops = [
                 TrainStop(code: "FRPLY", label: "Paris Gare de Lyon", theoricDate: t(-78), realDate: t(-78),
                           latitude: 48.8448, longitude: 2.3735,
-                          progress: StopProgress(progressPercentage: 100, traveledDistance: 427_000, remainingDistance: 0)),
+                          progress: StopProgress(progressPercentage: 75, traveledDistance: 427_000, remainingDistance: 142_000)),
                 TrainStop(code: "FRLPD", label: "Lyon Part-Dieu", theoricDate: t(38), realDate: t(38),
                           latitude: 45.7606, longitude: 4.8594,
-                          progress: StopProgress(progressPercentage: 67, traveledDistance: 0, remainingDistance: 142_000)),
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 218_000),
+                          dwellMinutes: 4),
                 TrainStop(code: "FRAVG", label: "Avignon TGV", theoricDate: t(102), realDate: t(102),
                           latitude: 43.9219, longitude: 4.7861,
-                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 218_000)),
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 96_000),
+                          dwellMinutes: 3),
                 TrainStop(code: "FRMSC", label: "Marseille Saint-Charles", theoricDate: t(138), realDate: t(138),
                           latitude: 43.3027, longitude: 5.3806,
-                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 96_000))
+                          progress: StopProgress(progressPercentage: 0, traveledDistance: 0, remainingDistance: 0))
             ]
             route = [
                 RouteCoordinate(latitude: 48.8443, longitude: 2.3744), // Paris Gare de Lyon
@@ -553,7 +580,12 @@ final class TrainTracker {
             ] : [],
             trolley: isIntercites ? FoodTrolleyInfo(coachNumber: ((demoTick / 3) % 6) + 1, direction: "forward") : nil,
             weather: DestinationWeather(temperatureC: isIntercites ? 14 : 17, symbolName: isIntercites ? "cloud.sun.fill" : "sun.max.fill"),
-            nearbyPOI: NearbyPOI(name: isIntercites ? "Canal de Garonne" : "Vallée du Rhône", category: "landscape")
+            nearbyPOI: NearbyPOI(
+                name: isIntercites ? "Canal de Garonne" : "Vallée du Rhône",
+                category: "landscape",
+                latitude: isIntercites ? 44.32 : 46.78,
+                longitude: isIntercites ? 0.18 : 4.55
+            )
         )
         destinationConnections = isIntercites
             ? [
@@ -570,15 +602,15 @@ final class TrainTracker {
 }
 
 enum Formatters {
-    private static let timeFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f
-    }()
+    private static let clockStyle = Date.VerbatimFormatStyle(
+        format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+        timeZone: .current,
+        calendar: .current
+    )
 
     static func clock(_ date: Date?) -> String {
         guard let date else { return "—" }
-        return timeFormatter.string(from: date)
+        return date.formatted(clockStyle)
     }
 
     static func compactDuration(_ interval: TimeInterval) -> String {

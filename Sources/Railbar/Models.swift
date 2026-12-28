@@ -129,6 +129,7 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
     let latitude: Double?
     let longitude: Double?
     let progress: StopProgress?
+    let dwellMinutes: Int?
 
     private enum CodingKeys: String, CodingKey {
         case code
@@ -143,6 +144,9 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
         case progress
         case arrival
         case departure
+        case duration
+        case stopDuration
+        case dwellTime
     }
 
     private struct Coordinates: Decodable {
@@ -166,7 +170,8 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
         isRemoved: Bool = false,
         latitude: Double? = nil,
         longitude: Double? = nil,
-        progress: StopProgress? = nil
+        progress: StopProgress? = nil,
+        dwellMinutes: Int? = nil
     ) {
         self.id = "\(code)-\(label)"
         self.code = code
@@ -179,6 +184,7 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
         self.latitude = latitude
         self.longitude = longitude
         self.progress = progress
+        self.dwellMinutes = dwellMinutes
     }
 
     init(from decoder: Decoder) throws {
@@ -222,19 +228,32 @@ struct TrainStop: Decodable, Sendable, Equatable, Identifiable {
         self.latitude = coords?.latitude?.value
         self.longitude = coords?.longitude?.value
         self.progress = try c.decodeIfPresent(StopProgress.self, forKey: .progress)
+
+        let arrDate = Self.parseISO8601(arrival?.realtimeDate ?? arrival?.realDate ?? arrival?.date)
+        let depDate = Self.parseISO8601(departure?.realtimeDate ?? departure?.realDate ?? departure?.date)
+        if let arrDate, let depDate, depDate > arrDate {
+            let mins = Int((depDate.timeIntervalSince(arrDate) / 60.0).rounded())
+            self.dwellMinutes = (1...180).contains(mins) ? mins : nil
+        } else if let rawDuration = (try c.decodeIfPresent(FlexibleDouble.self, forKey: .duration)
+            ?? c.decodeIfPresent(FlexibleDouble.self, forKey: .stopDuration)
+            ?? c.decodeIfPresent(FlexibleDouble.self, forKey: .dwellTime))?.value,
+            rawDuration.isFinite, rawDuration > 0 {
+            let mins = rawDuration >= 60 ? Int((rawDuration / 60.0).rounded()) : Int(rawDuration.rounded())
+            self.dwellMinutes = (1...180).contains(mins) ? mins : nil
+        } else {
+            self.dwellMinutes = nil
+        }
     }
 
     var effectiveDate: Date? { realDate ?? theoricDate }
 
-    private static func parseISO8601(_ string: String?) -> Date? {
-        guard let string else { return nil }
-        let withFractional = ISO8601DateFormatter()
-        withFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = withFractional.date(from: string) { return date }
+    private static let isoWithFractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let isoStandard = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
 
-        let standard = ISO8601DateFormatter()
-        standard.formatOptions = [.withInternetDateTime]
-        return standard.date(from: string)
+    static func parseISO8601(_ string: String?) -> Date? {
+        guard let string, !string.isEmpty else { return nil }
+        if let date = try? isoWithFractional.parse(string) { return date }
+        return try? isoStandard.parse(string)
     }
 }
 
@@ -439,12 +458,8 @@ struct StationDeparture: Sendable, Equatable, Identifiable {
 
     private static func formatClock(_ raw: String) -> String {
         if raw.count == 5, raw.contains(":") { return raw }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: raw) {
-            let f = DateFormatter()
-            f.dateFormat = "HH:mm"
-            return f.string(from: d)
+        if let d = TrainStop.parseISO8601(raw) {
+            return Formatters.clock(d)
         }
         return raw.isEmpty ? "—" : raw
     }
@@ -457,6 +472,7 @@ struct TripStats: Sendable, Equatable {
     var altitudeMeters: Int?
     var wifiQuality: Int?
     var connectedDevices: Int?
+    var traveledDistanceKm: Int?
 
     var averageSpeedKmh: Int {
         guard sampleCount > 0 else { return 0 }
@@ -477,6 +493,10 @@ struct TripStats: Sendable, Equatable {
         }
         if let dev = snapshot.connectedDevices {
             connectedDevices = dev
+        }
+        let traveledMeters = snapshot.stops.compactMap { $0.progress?.traveledDistance }.reduce(0, +)
+        if traveledMeters > 0 {
+            traveledDistanceKm = Int((traveledMeters / 1000.0).rounded())
         }
     }
 }
@@ -639,9 +659,115 @@ struct DestinationWeather: Sendable, Equatable {
     }
 }
 
+enum WindowSide: String, Sendable, Equatable {
+    case left
+    case right
+}
+
+enum GeoBearing {
+    /// Initial forward bearing in degrees [0, 360) from (lat1, lon1) to (lat2, lon2).
+    static func degrees(fromLat lat1: Double, lon1: Double, toLat lat2: Double, lon2: Double) -> Double? {
+        guard hypot(lat2 - lat1, lon2 - lon1) >= 1e-6 else { return nil }
+        let phi1 = lat1 * .pi / 180
+        let phi2 = lat2 * .pi / 180
+        let dLon = (lon2 - lon1) * .pi / 180
+        let y = sin(dLon) * cos(phi2)
+        let x = cos(phi1) * sin(phi2) - sin(phi1) * cos(phi2) * cos(dLon)
+        let deg = atan2(y, x) * 180 / .pi
+        return (deg + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    /// Projects a GPS fix onto consecutive stop segments and returns the closest leg `(legIndex, fraction, distanceKm)`.
+    static func projectOntoStops(
+        lat: Double,
+        lon: Double,
+        stops: [TrainStop]
+    ) -> (legIndex: Int, t: Double, distanceKm: Double)? {
+        guard stops.count >= 2,
+              lat.isFinite, lon.isFinite,
+              (-90...90).contains(lat), (-180...180).contains(lon),
+              !(abs(lat) < 1e-6 && abs(lon) < 1e-6) else {
+            return nil
+        }
+
+        let cosLat = cos(lat * .pi / 180)
+        let kmPerDegLat = 111.32
+        let kmPerDegLon = 111.32 * max(0.1, cosLat)
+
+        var best: (legIndex: Int, t: Double, distanceKm: Double)?
+
+        for i in 0..<(stops.count - 1) {
+            guard let aLat = stops[i].latitude, let aLon = stops[i].longitude,
+                  let bLat = stops[i + 1].latitude, let bLon = stops[i + 1].longitude else {
+                continue
+            }
+            let ax = (aLon - lon) * kmPerDegLon
+            let ay = (aLat - lat) * kmPerDegLat
+            let bx = (bLon - lon) * kmPerDegLon
+            let by = (bLat - lat) * kmPerDegLat
+
+            let dx = bx - ax
+            let dy = by - ay
+            let lenSq = dx * dx + dy * dy
+            let t: Double
+            if lenSq > 1e-9 {
+                // Project origin (0, 0) onto segment A->B
+                t = min(max((-(ax * dx + ay * dy)) / lenSq, 0), 1)
+            } else {
+                t = 0
+            }
+            let px = ax + t * dx
+            let py = ay + t * dy
+            let distKm = hypot(px, py)
+
+            if best == nil || distKm < best!.distanceKm {
+                best = (i, t, distKm)
+            }
+        }
+
+        guard let best, best.distanceKm <= 25.0 else { return nil }
+        return best
+    }
+
+    /// Great-circle distance in kilometers between two coordinates.
+    static func distanceKm(fromLat lat1: Double, lon1: Double, toLat lat2: Double, lon2: Double) -> Double {
+        let r = 6371.0
+        let dLat = (lat2 - lat1) * .pi / 180
+        let dLon = (lon2 - lon1) * .pi / 180
+        let a = sin(dLat / 2) * sin(dLat / 2)
+            + cos(lat1 * .pi / 180) * cos(lat2 * .pi / 180) * sin(dLon / 2) * sin(dLon / 2)
+        return r * 2 * atan2(sqrt(a), sqrt(max(0, 1 - a)))
+    }
+}
+
 struct NearbyPOI: Sendable, Equatable {
     let name: String
     let category: String?
+    let latitude: Double?
+    let longitude: Double?
+
+    init(name: String, category: String? = nil, latitude: Double? = nil, longitude: Double? = nil) {
+        self.name = name
+        self.category = category
+        self.latitude = latitude
+        self.longitude = longitude
+    }
+
+    /// Determines whether this POI is visible on the left or right window relative to the train's travel heading.
+    func windowSide(fromLatitude trainLat: Double?, longitude trainLon: Double?, heading: Double?) -> WindowSide? {
+        guard let trainLat, let trainLon, let heading,
+              let poiLat = latitude, let poiLon = longitude,
+              heading.isFinite,
+              let bearing = GeoBearing.degrees(fromLat: trainLat, lon1: trainLon, toLat: poiLat, lon2: poiLon) else {
+            return nil
+        }
+        var rel = (bearing - heading).truncatingRemainder(dividingBy: 360)
+        if rel > 180 { rel -= 360 }
+        if rel <= -180 { rel += 360 }
+        if rel > 15 && rel < 165 { return .right }
+        if rel < -15 && rel > -165 { return .left }
+        return nil
+    }
 
     static func parse(from data: Data) -> NearbyPOI? {
         guard let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
@@ -669,7 +795,101 @@ struct NearbyPOI: Sendable, Equatable {
         guard !name.isEmpty else { return nil }
 
         let cat = firstString(in: item, keys: ["category", "type"])?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return NearbyPOI(name: name, category: cat)
+        let (lat, lon) = extractCoords(from: item)
+        return NearbyPOI(name: name, category: cat, latitude: lat, longitude: lon)
+    }
+
+    private static func extractCoords(from item: [String: Any]) -> (Double?, Double?) {
+        let candidate: (Double, Double)? = {
+            if let lat = parseCoord(item, keys: ["latitude", "lat"]),
+               let lon = parseCoord(item, keys: ["longitude", "lon", "lng"]) {
+                return (lat, lon)
+            }
+            for containerKey in ["coordinates", "location", "position", "geo"] {
+                if let sub = item[containerKey] as? [String: Any],
+                   let lat = parseCoord(sub, keys: ["latitude", "lat"]),
+                   let lon = parseCoord(sub, keys: ["longitude", "lon", "lng"]) {
+                    return (lat, lon)
+                }
+                if let arr = item[containerKey] as? [Any], arr.count >= 2,
+                   let lon = (arr[0] as? NSNumber)?.doubleValue,
+                   let lat = (arr[1] as? NSNumber)?.doubleValue {
+                    return (lat, lon)
+                }
+            }
+            if let geom = item["geometry"] as? [String: Any],
+               let arr = geom["coordinates"] as? [Any], arr.count >= 2,
+               let lon = (arr[0] as? NSNumber)?.doubleValue,
+               let lat = (arr[1] as? NSNumber)?.doubleValue {
+                return (lat, lon)
+            }
+            return nil
+        }()
+
+        guard let (lat, lon) = candidate,
+              lat.isFinite, lon.isFinite,
+              (-90...90).contains(lat), (-180...180).contains(lon),
+              !(abs(lat) < 1e-6 && abs(lon) < 1e-6) else {
+            return (nil, nil)
+        }
+        return (lat, lon)
+    }
+
+    private static func parseCoord(_ dict: [String: Any], keys: [String]) -> Double? {
+        for key in keys {
+            if let num = dict[key] as? NSNumber { return num.doubleValue }
+            if let str = dict[key] as? String, let val = Double(str) { return val }
+        }
+        return nil
+    }
+}
+
+// MARK: - SNCF Garantie 30 min (G30)
+
+enum G30Claim {
+    static let thresholdMinutes = 30
+    static let claimURLFR = URL(string: "https://www.sncf-voyageurs.com/fr/contactez-nous/demande-et-reclamation/?path=%2FTR")!
+    static let claimURLEN = URL(string: "https://www.sncf-voyageurs.com/en/contact-us/request-and-claim/?path=%2FTR")!
+    static var claimURL: URL { L10n.isFrench ? claimURLFR : claimURLEN }
+
+    static func isEligible(delayMinutes: Int) -> Bool {
+        delayMinutes >= thresholdMinutes
+    }
+
+    /// Official SNCF G30 refund tiers: 25% (30–119 min), 50% (120–179 min), 75% (180+ min).
+    static func compensationPercent(for delayMinutes: Int) -> Int? {
+        switch delayMinutes {
+        case 180...: return 75
+        case 120..<180: return 50
+        case 30..<120: return 25
+        default: return nil
+        }
+    }
+
+    private static let summaryDateStyle = Date.VerbatimFormatStyle(
+        format: "\(day: .twoDigits)/\(month: .twoDigits)/\(year: .defaultDigits)",
+        timeZone: .current,
+        calendar: .current
+    )
+
+    static func summaryText(
+        trainLabel: String,
+        origin: String,
+        destination: String,
+        date: Date,
+        delayMinutes: Int,
+        bookingReference: String?
+    ) -> String {
+        var lines = [
+            "\(L10n.tr("Train", "Train")) : \(trainLabel)",
+            "\(L10n.tr("Trajet", "Trip")) : \(origin) → \(destination)",
+            "\(L10n.tr("Date", "Date")) : \(date.formatted(summaryDateStyle))",
+            "\(L10n.tr("Retard constaté", "Observed delay")) : +\(delayMinutes) min"
+        ]
+        if let ref = bookingReference, !ref.isEmpty {
+            lines.append("\(L10n.tr("Dossier", "Booking ref")) : \(ref)")
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -927,6 +1147,28 @@ struct TrainSnapshot: Sendable, Equatable {
         return stops[idx]
     }
 
+    /// Continuous stop-index position along the timeline (e.g. 4.35 = 35% between stop 4 and stop 5).
+    var liveTimelinePosition: Double? {
+        guard stops.count >= 2,
+              let lat = latitude, let lon = longitude,
+              let proj = GeoBearing.projectOntoStops(lat: lat, lon: lon, stops: stops) else {
+            return nil
+        }
+        return Double(proj.legIndex) + proj.t
+    }
+
+    /// Best-available travel heading in degrees [0, 360): live GPS heading, or bearing toward the next stop.
+    var effectiveHeading: Double? {
+        if let heading, heading.isFinite, heading >= 0, heading <= 360 {
+            return heading
+        }
+        if let lat = latitude, let lon = longitude,
+           let nextLat = nextStop?.latitude, let nextLon = nextStop?.longitude {
+            return GeoBearing.degrees(fromLat: lat, lon1: lon, toLat: nextLat, lon2: nextLon)
+        }
+        return nil
+    }
+
     var progressPercent: Int {
         Int((min(max(progressFraction, 0), 1) * 100).rounded())
     }
@@ -952,6 +1194,41 @@ struct TrainSnapshot: Sendable, Equatable {
         )
     }
 
+    /// Computes GPS-based progress fraction and remaining distance (km) along `startIdx...destIdx`
+    /// when the onboard router's odometer lags behind or hallucinates 100% completion.
+    private func gpsProgressMetrics(from startIdx: Int, to destIdx: Int) -> (fraction: Double, remainingKm: Int)? {
+        guard startIdx < destIdx,
+              let pos = liveTimelinePosition,
+              pos < Double(destIdx) - 0.005 else {
+            return nil
+        }
+
+        var totalKm = 0.0
+        var traveledKm = 0.0
+        for i in startIdx..<destIdx {
+            let legKm: Double
+            let routerTotal = (stops[i].progress?.traveledDistance ?? 0) + (stops[i].progress?.remainingDistance ?? 0)
+            if routerTotal > 100 {
+                legKm = routerTotal / 1000.0
+            } else if let aLat = stops[i].latitude, let aLon = stops[i].longitude,
+                      let bLat = stops[i + 1].latitude, let bLon = stops[i + 1].longitude {
+                // Apply ~1.12 rail curvature factor over straight-line distance
+                legKm = GeoBearing.distanceKm(fromLat: aLat, lon1: aLon, toLat: bLat, lon2: bLon) * 1.12
+            } else {
+                legKm = 1.0
+            }
+
+            totalKm += legKm
+            let legProgress = min(max(pos - Double(i), 0.0), 1.0)
+            traveledKm += legKm * legProgress
+        }
+
+        guard totalKm > 0 else { return nil }
+        let remainingKm = max(1, Int((totalKm - traveledKm).rounded()))
+        let fraction = min(max(traveledKm / totalKm, 0.0), 0.99)
+        return (fraction, remainingKm)
+    }
+
     /// Computes metrics restricted to the passenger's personal leg (origin -> destination stop).
     func personalMetrics(originCode: String? = nil, destinationCode: String?) -> JourneyMetrics? {
         guard !stops.isEmpty,
@@ -971,18 +1248,28 @@ struct TrainSnapshot: Sendable, Equatable {
         let totalDist = traveled + remaining
 
         let fraction: Double
-        if totalDist > 0 {
+        let remainingKm: Int?
+        if remaining <= 100, let gpsFallback = gpsProgressMetrics(from: startIdx, to: destIdx) {
+            // Router claims leg is 100% finished, but live GPS proves the train hasn't reached destIdx yet
+            fraction = gpsFallback.fraction
+            remainingKm = gpsFallback.remainingKm
+        } else if totalDist > 0 {
             fraction = min(max(traveled / totalDist, 0), 1)
+            remainingKm = remaining > 0 ? Int((remaining / 1000.0).rounded()) : nil
+        } else if let gpsFallback = gpsProgressMetrics(from: startIdx, to: destIdx) {
+            fraction = gpsFallback.fraction
+            remainingKm = gpsFallback.remainingKm
         } else if let start = originStop.effectiveDate,
                   let end = destStop.effectiveDate,
                   end > start {
             fraction = min(max(updatedAt.timeIntervalSince(start) / end.timeIntervalSince(start), 0), 1)
+            remainingKm = nil
         } else {
             fraction = 0
+            remainingKm = nil
         }
 
         let remainingTime = destStop.effectiveDate.map { max(0, $0.timeIntervalSince(updatedAt)) }
-        let remainingKm = remaining > 0 ? Int((remaining / 1000.0).rounded()) : nil
 
         return JourneyMetrics(
             originLabel: originStop.label,
@@ -1031,9 +1318,38 @@ struct TrainSnapshot: Sendable, Equatable {
             trainLabel = carrier
         }
 
-        let nextIdx = stops.firstIndex { stop in
-            guard let date = stop.effectiveDate else { return false }
-            return date > now
+        // 1. Prefer live physical GPS projection onto the stop polyline (immune to stale/hallucinated
+        //    onboard router clocks when a train is severely delayed or stopped on the tracks).
+        // 2. Fallback to portal odometer remainingDistance per leg.
+        // 3. Fallback to stop timestamps.
+        let gpsProjection: (legIndex: Int, t: Double, distanceKm: Double)? = {
+            guard let lat = gps?.latitude?.value, let lon = gps?.longitude?.value else { return nil }
+            return GeoBearing.projectOntoStops(lat: lat, lon: lon, stops: stops)
+        }()
+
+        let hasOdometerProgress = stops.contains { $0.progress?.remainingDistance != nil }
+        let nextIdx: Int?
+        if let proj = gpsProjection {
+            if proj.legIndex == 0 && proj.t < 0.02 && (stops[0].effectiveDate.map { $0 > now } ?? false) {
+                nextIdx = 0
+            } else {
+                nextIdx = min(proj.legIndex + 1, stops.count - 1)
+            }
+        } else if hasOdometerProgress,
+           let activeLegIdx = stops.firstIndex(where: { ($0.progress?.remainingDistance ?? 0) > 100 }) {
+            let leg = stops[activeLegIdx]
+            let hasDepartedOrigin = (leg.progress?.traveledDistance ?? 0) > 0
+                || (leg.effectiveDate.map { $0 <= now } ?? true)
+            if activeLegIdx == 0 && !hasDepartedOrigin {
+                nextIdx = 0
+            } else {
+                nextIdx = min(activeLegIdx + 1, stops.count - 1)
+            }
+        } else {
+            nextIdx = stops.firstIndex { stop in
+                guard let date = stop.effectiveDate else { return false }
+                return date > now
+            }
         }
 
         // Prefer exact distance totals from stop progress when available (Intercités & modern TGV portals)
@@ -1146,7 +1462,21 @@ struct TrainSnapshot: Sendable, Equatable {
     /// Merges a fresher GTFS-RT delay (e.g. from transport.data.gouv.fr) into upcoming stops when ahead of the onboard router.
     func applyingRealtimeDelay(_ realtimeDelayMinutes: Int) -> TrainSnapshot {
         guard realtimeDelayMinutes > 0 else { return self }
-        let startIdx = nextStopIndex ?? stops.count
+        let hasPhysicalPosition = (latitude != nil && longitude != nil)
+            || stops.contains { $0.progress?.remainingDistance != nil }
+        let delaySeconds = TimeInterval(realtimeDelayMinutes * 60)
+
+        let startIdx: Int
+        if hasPhysicalPosition, let nextStopIndex {
+            startIdx = nextStopIndex
+        } else {
+            let shiftedNext = stops.firstIndex { stop in
+                guard let base = stop.theoricDate ?? stop.realDate else { return false }
+                return base.addingTimeInterval(delaySeconds) > updatedAt
+            }
+            startIdx = min(nextStopIndex ?? stops.count, shiftedNext ?? stops.count)
+        }
+
         var changed = false
 
         let updatedStops: [TrainStop] = stops.enumerated().map { idx, stop in
@@ -1155,7 +1485,7 @@ struct TrainSnapshot: Sendable, Equatable {
             }
             changed = true
             let baseDate = stop.theoricDate ?? stop.realDate
-            let adjustedReal = baseDate?.addingTimeInterval(TimeInterval(realtimeDelayMinutes * 60))
+            let adjustedReal = baseDate?.addingTimeInterval(delaySeconds)
             return TrainStop(
                 code: stop.code,
                 label: stop.label,
@@ -1166,12 +1496,23 @@ struct TrainSnapshot: Sendable, Equatable {
                 isRemoved: stop.isRemoved,
                 latitude: stop.latitude,
                 longitude: stop.longitude,
-                progress: stop.progress
+                progress: stop.progress,
+                dwellMinutes: stop.dwellMinutes
             )
         }
 
+        let resolvedNextStopIndex: Int?
+        if hasPhysicalPosition {
+            resolvedNextStopIndex = nextStopIndex
+        } else {
+            resolvedNextStopIndex = updatedStops.firstIndex { stop in
+                guard let date = stop.effectiveDate else { return false }
+                return date > updatedAt
+            }
+        }
+
         let mergedDelay = max(delayMinutes, realtimeDelayMinutes)
-        guard changed || mergedDelay != delayMinutes else { return self }
+        guard changed || mergedDelay != delayMinutes || resolvedNextStopIndex != nextStopIndex else { return self }
 
         return TrainSnapshot(
             portalKind: portalKind,
@@ -1182,7 +1523,7 @@ struct TrainSnapshot: Sendable, Equatable {
             longitude: longitude,
             heading: heading,
             stops: updatedStops,
-            nextStopIndex: nextStopIndex,
+            nextStopIndex: resolvedNextStopIndex,
             progressFraction: progressFraction,
             remainingDistanceKm: remainingDistanceKm,
             delayMinutes: mergedDelay,

@@ -103,7 +103,19 @@ enum L10n {
     static var statMaxSpeed: String { tr("VITESSE MAX", "MAX SPEED") }
     static var statAvgSpeed: String { tr("MOYENNE", "AVERAGE") }
     static var statAltitude: String { tr("ALTITUDE", "ALTITUDE") }
-    static var statDevices: String { tr("APPAREILS WI-FI", "WI-FI DEVICES") }
+    static var statTraveled: String { tr("PARCOURU", "TRAVELED") }
+    static func wifiDevicesTitle(for portal: SNCFPortalKind) -> String {
+        switch portal {
+        case .intercites: return tr("Wi-Fi voiture", "Coach Wi-Fi")
+        case .tgv, .ouigo: return tr("Wi-Fi à bord", "Onboard Wi-Fi")
+        }
+    }
+    static func wifiDevicesCount(_ count: Int) -> String {
+        if isFrench {
+            return count <= 1 ? "\(count) appareil" : "\(count) appareils"
+        }
+        return count == 1 ? "\(count) device" : "\(count) devices"
+    }
 
     // Onboard services (bar, trolley, POI)
     static var barCar: String { tr("Voiture-bar", "Bar car") }
@@ -114,6 +126,29 @@ enum L10n {
     static var foodTrolley: String { tr("Chariot ambulant", "Food trolley") }
     static func inCoach(_ n: Int) -> String { tr("Voiture \(n)", "Coach \(n)") }
     static var nearbyLabel: String { tr("À proximité", "Passing near") }
+    static var windowLeft: String { tr("← GAUCHE", "← LEFT") }
+    static var windowRight: String { tr("DROITE →", "RIGHT →") }
+
+    // Station dwell duration
+    static func dwellHelp(_ minutes: Int) -> String {
+        tr("Arrêt de \(minutes) min en gare", "\(minutes) min station stop")
+    }
+
+    // SNCF G30 delay guarantee
+    static func g30BannerTitle(percent: Int) -> String {
+        tr("Indemnisation retard · \(percent) %", "Delay refund · \(percent)%")
+    }
+    static var g30ClaimButton: String { tr("RÉCLAMER", "CLAIM") }
+    static var g30NotifTitle: String { tr("Indemnisation retard disponible", "Delay refund available") }
+    static func g30NotifBody(_ train: String, delay: Int, destination: String) -> String {
+        tr(
+            "Votre \(train) affiche +\(delay) min vers \(destination). Ouvrez Railbar pour réclamer.",
+            "Your \(train) is delayed +\(delay) min to \(destination). Open Railbar to claim."
+        )
+    }
+    static var helpG30Claim: String {
+        tr("Copie les infos du trajet et ouvre le formulaire Garantie 30 min SNCF", "Copies trip details and opens the SNCF 30-min Guarantee claim form")
+    }
 
     // Notifications & Launch at login
     static var arrivalAlertMenu: String { tr("Alerte 10 min avant descente", "Alert 10 min before stop") }
@@ -153,7 +188,6 @@ enum L10n {
     static var remaining: String { tr("RESTANT", "REMAINING") }
     static var distance: String { tr("DISTANCE", "DISTANCE") }
     static var progress: String { tr("PROGRESSION", "PROGRESS") }
-    static var stopBadge: String { tr("DESCENTE", "YOUR STOP") }
 
     // Tooltips
     static var helpOpenCalendarSettings: String {

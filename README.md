@@ -32,12 +32,12 @@ brew install --cask railbar
 
 ## Features
 
-- **Real-scale 3D train view**: interactive SceneKit models for TGV INOUI, OUIGO, and Intercités — including **coupled double TGV sets (coaches 11–18)**, `YOU` seat marker, `BAR` car marker (TGV), and live `TROLLEY` position (Intercités).
-- **Offline live rail map**: dark telemetry map of France with live GPS beacon, rail corridor, and city labels — works 100% offline on train Wi-Fi.
-- **Onboard Wi-Fi & services** (`wifi.sncf`, `wifi.intercites.sncf`, `ouifi.sncf`): live GPS speed, Wi-Fi coverage radar, destination weather, bar waiting time & expandable menu with stock availability, nearby landmarks, destination trainboard connections, and trip stats. Works even with a VPN active (local DNS fallback on `en0`).
-- **Off train Wi-Fi (4G/5G, TER, trains without Wi-Fi)**: detects your active trip from Apple Calendar (`EventKit`) and pulls live delays from the public SNCF GTFS-RT feed (`transport.data.gouv.fr`, no API key required). GTFS-RT delays are also merged while onboard when the train router lags behind.
-- **Apple Calendar & smart alerts**: automatically extracts coach, seat, class badge, and destination stop (*My trip / Full route* toggle), sends a 10-minute arrival alert, supports Launch at Login, and checks GitHub Releases for updates.
-- **Unobtrusive**: custom monochrome menu bar icon with an optional *Hide when no train is active* setting (re-launching the app reveals it anytime).
+- **Real-scale 3D train view**: interactive SceneKit models for TGV INOUI, OUIGO, and Intercités (including coupled double TGV sets), with live markers for your seat, bar car, and food trolley.
+- **Offline live rail map**: dark telemetry map of France with live GPS position, rail corridor, and city labels — works 100% offline on train Wi-Fi.
+- **Onboard telemetry & services**: live GPS speed, stops timeline with live train position and dwell durations, Wi-Fi coverage radar, destination weather, bar waiting time & menu, nearby landmarks, connections, and trip stats. Works even with a VPN active.
+- **Off-Wi-Fi tracking**: tracks your trip from Apple Calendar (`EventKit`) with live SNCF GTFS-RT delays (`transport.data.gouv.fr`, no API key required), also merged onboard when the train router lags behind.
+- **Calendar sync & smart alerts**: automatically detects your coach, seat, class, and destination (*My trip / Full route*), sends arrival alerts and delay refund reminders, supports Launch at Login, and checks for updates.
+- **Unobtrusive**: custom monochrome menu bar icon with configurable display styles and optional auto-hide when no train is active.
 
 ## Build from source
 
