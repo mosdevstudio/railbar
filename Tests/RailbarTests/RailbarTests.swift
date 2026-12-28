@@ -728,4 +728,34 @@ struct RailbarTests {
         #expect(afterToulouse?.coachNumber == 1)
         #expect(afterToulouse?.destinationCode == "FRBOJ")
     }
+
+    @Test("Keeps current station highlighted while train is stopped at platform (0 km/h)")
+    func keepsCurrentStationHighlightedWhileStoppedAtPlatform() {
+        let iso = ISO8601DateFormatter()
+        let now = iso.date(from: "2026-12-28T21:06:00+01:00")!
+        let stops = [
+            TrainStop(code: "FRCCF", label: "Carcassonne", theoricDate: nil, realDate: nil, latitude: 43.2180, longitude: 2.3518),
+            TrainStop(code: "FRXYT", label: "Toulouse Matabiau", theoricDate: nil, realDate: nil, latitude: 43.6112, longitude: 1.4536),
+            TrainStop(code: "FRXMW", label: "Montauban", theoricDate: nil, realDate: nil, latitude: 44.0144, longitude: 1.3415)
+        ]
+
+        // Stopped at Toulouse platform (100m north-west toward Montauban, 0 km/h)
+        let stoppedGPS = TrainGPSResponse(
+            success: true, fix: 3, timestamp: FlexibleDouble(now.timeIntervalSince1970),
+            latitude: FlexibleDouble(43.6120), longitude: FlexibleDouble(1.4530),
+            altitude: nil, speed: FlexibleDouble(0), heading: nil
+        )
+        let details = TrainDetailsResponse(number: "4764", carrier: "INTERCITÉS", stops: stops)
+        let stoppedSnap = TrainSnapshot.build(gps: stoppedGPS, details: details, connection: nil, portalKind: .intercites, now: now)
+        #expect(stoppedSnap.nextStop?.label == "Toulouse Matabiau")
+
+        // Once departing Toulouse at 45 km/h -> advances to Montauban
+        let departingGPS = TrainGPSResponse(
+            success: true, fix: 3, timestamp: FlexibleDouble(now.timeIntervalSince1970),
+            latitude: FlexibleDouble(43.6120), longitude: FlexibleDouble(1.4530),
+            altitude: nil, speed: FlexibleDouble(12.5), heading: nil
+        )
+        let departingSnap = TrainSnapshot.build(gps: departingGPS, details: details, connection: nil, portalKind: .intercites, now: now)
+        #expect(departingSnap.nextStop?.label == "Montauban")
+    }
 }

@@ -2,6 +2,11 @@
 
 All notable changes to Railbar are documented in this file.
 
+## [1.6.1] - 2026-12-28
+
+### Fixed
+- Kept the current station highlighted while stopped at the platform (`≤ 10 km/h` within `800 m`), advancing to the next stop only once the train departs.
+
 ## [1.6.0] - 2026-12-28
 
 ### Added

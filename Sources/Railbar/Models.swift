@@ -1330,8 +1330,22 @@ struct TrainSnapshot: Sendable, Equatable {
         let hasOdometerProgress = stops.contains { $0.progress?.remainingDistance != nil }
         let nextIdx: Int?
         if let proj = gpsProjection {
-            if proj.legIndex == 0 && proj.t < 0.02 && (stops[0].effectiveDate.map { $0 > now } ?? false) {
-                nextIdx = 0
+            let liveSpeed = gps?.speedKmh ?? 0
+            let atLegOriginStation: Bool = {
+                guard proj.t < 0.03,
+                      let lat = gps?.latitude?.value, let lon = gps?.longitude?.value,
+                      let sLat = stops[proj.legIndex].latitude, let sLon = stops[proj.legIndex].longitude else {
+                    return false
+                }
+                let distToStation = GeoBearing.distanceKm(fromLat: lat, lon1: lon, toLat: sLat, lon2: sLon)
+                if proj.legIndex == 0 {
+                    return distToStation <= 0.8 && (stops[0].effectiveDate.map { $0 > now } ?? (liveSpeed <= 10))
+                }
+                return distToStation <= 0.8 && liveSpeed <= 10
+            }()
+
+            if atLegOriginStation {
+                nextIdx = proj.legIndex
             } else {
                 nextIdx = min(proj.legIndex + 1, stops.count - 1)
             }
