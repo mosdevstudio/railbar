@@ -758,4 +758,72 @@ struct RailbarTests {
         let departingSnap = TrainSnapshot.build(gps: departingGPS, details: details, connection: nil, portalKind: .intercites, now: now)
         #expect(departingSnap.nextStop?.label == "Montauban")
     }
+
+    @Test("Restores cached route stops when onboard router wipes /train/details after scheduled arrival")
+    func restoresCachedRouteAfterRouterWipe() {
+        let iso = ISO8601DateFormatter()
+        let now = iso.date(from: "2026-12-28T23:04:00+01:00")!
+        let cachedStops = [
+            TrainStop(
+                code: "FRXMR",
+                label: "Marmande",
+                theoricDate: iso.date(from: "2026-12-28T21:03:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T21:13:00+01:00"),
+                latitude: 44.5031,
+                longitude: 0.1681
+            ),
+            TrainStop(
+                code: "FRBOJ",
+                label: "Bordeaux Saint-Jean",
+                theoricDate: iso.date(from: "2026-12-28T21:52:00+01:00"),
+                realDate: iso.date(from: "2026-12-28T22:02:00+01:00"),
+                latitude: 44.8259,
+                longitude: -0.5567
+            )
+        ]
+
+        // Router wiped details (`stops: []`, `number: nil`), only GPS remains live at Marmande
+        let gps = TrainGPSResponse(
+            success: true, fix: 3, timestamp: FlexibleDouble(now.timeIntervalSince1970),
+            latitude: FlexibleDouble(44.5032), longitude: FlexibleDouble(0.1682),
+            altitude: FlexibleDouble(22.5), speed: FlexibleDouble(0), heading: nil
+        )
+        let wipedDetails = TrainDetailsResponse(number: nil, carrier: nil, stops: [])
+        let wipedSnap = TrainSnapshot.build(gps: gps, details: wipedDetails, connection: nil, portalKind: .intercites, now: now)
+        #expect(wipedSnap.stops.isEmpty)
+
+        let restored = wipedSnap
+            .restoringCachedRoute(trainLabel: "Intercités 4764", stops: cachedStops)
+            .applyingRealtimeDelay(120)
+        #expect(restored.trainLabel == "Intercités 4764")
+        #expect(restored.stops.count == 2)
+        #expect(restored.nextStop?.label == "Marmande")
+        #expect(restored.delayMinutes == 120)
+        #expect(G30Claim.compensationPercent(for: restored.delayMinutes) == 50)
+    }
+
+    @Test("Persists route cache across restarts and expires after 6 hours")
+    func persistentRouteCacheRoundTripAndExpiry() {
+        let suiteName = "railbar.test.cachedRoute.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let now = Date(timeIntervalSince1970: 1_798_495_000)
+        let stops = [
+            TrainStop(code: "FRXMR", label: "Marmande", theoricDate: now, realDate: now, latitude: 44.5031, longitude: 0.1681, dwellMinutes: 2),
+            TrainStop(code: "FRBOJ", label: "Bordeaux Saint-Jean", theoricDate: now.addingTimeInterval(2400), realDate: now.addingTimeInterval(2400), latitude: 44.8259, longitude: -0.5567)
+        ]
+
+        CachedRoute.save(portalKind: .intercites, trainLabel: "Intercités 4764", stops: stops, now: now, defaults: defaults)
+
+        let loaded = CachedRoute.load(for: .intercites, now: now.addingTimeInterval(2 * 3600), defaults: defaults)
+        #expect(loaded?.trainLabel == "Intercités 4764")
+        #expect(loaded?.stops.count == 2)
+        #expect(loaded?.stops[0].dwellMinutes == 2)
+
+        // Different portal kind does not match
+        #expect(CachedRoute.load(for: .tgv, now: now.addingTimeInterval(60), defaults: defaults) == nil)
+        // Expired after 6 hours
+        #expect(CachedRoute.load(for: .intercites, now: now.addingTimeInterval(7 * 3600), defaults: defaults) == nil)
+    }
 }

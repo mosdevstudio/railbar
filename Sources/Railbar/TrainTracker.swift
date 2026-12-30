@@ -97,6 +97,9 @@ final class TrainTracker {
     @ObservationIgnored private var pollingTask: Task<Void, Never>?
     @ObservationIgnored private var hasSyncedCalendarForTrain: String?
     @ObservationIgnored private var lastCalendarSyncStopIndex: Int?
+    @ObservationIgnored private var lastKnownPortalKind: SNCFPortalKind?
+    @ObservationIgnored private var lastKnownTrainLabel: String?
+    @ObservationIgnored private var lastKnownStops: [TrainStop] = []
     @ObservationIgnored private var loadedGraphForTrain: String?
     @ObservationIgnored private var lastAuxFetchAt: Date?
     @ObservationIgnored private var lastTrainboardStation: String?
@@ -206,6 +209,48 @@ final class TrainTracker {
         }
         do {
             var snapshot = try await client.fetchSnapshot()
+            if !snapshot.stops.isEmpty {
+                lastKnownPortalKind = snapshot.portalKind
+                lastKnownTrainLabel = snapshot.trainLabel
+                lastKnownStops = snapshot.stops
+                CachedRoute.save(
+                    portalKind: snapshot.portalKind,
+                    trainLabel: snapshot.trainLabel,
+                    stops: snapshot.stops
+                )
+            } else if lastKnownPortalKind == snapshot.portalKind,
+                      let cachedLabel = lastKnownTrainLabel,
+                      !lastKnownStops.isEmpty {
+                // Onboard router wiped `/train/details` after scheduled arrival during a severe delay:
+                // keep the cached stops and combine them with live GPS + GTFS-RT delay.
+                snapshot = snapshot.restoringCachedRoute(trainLabel: cachedLabel, stops: lastKnownStops)
+            } else if let persisted = CachedRoute.load(for: snapshot.portalKind) {
+                lastKnownPortalKind = snapshot.portalKind
+                lastKnownTrainLabel = persisted.trainLabel
+                lastKnownStops = persisted.stops
+                snapshot = snapshot.restoringCachedRoute(trainLabel: persisted.trainLabel, stops: persisted.stops)
+            } else {
+                // Cold start after the onboard router already wiped `/train/details`:
+                // enrich live GPS with Apple Calendar schedule + GTFS-RT delay.
+                let (access, activeTrain) = await calendarReader.findActiveTrainWithoutWiFi(
+                    lookahead: calendarLookahead,
+                    postArrivalGraceSeconds: 3 * 3600
+                )
+                calendarAccess = access
+                if let activeTrain {
+                    if let seat = activeTrain.seatInfo { calendarSeat = seat }
+                    var delayMin = 0
+                    if let num = activeTrain.trainNumber,
+                       let rt = await realtimeFeed.fetchDelay(forTrainNumber: num) {
+                        delayMin = rt.delayMinutes
+                    }
+                    let calSnap = TrainSnapshot.fromCalendar(activeTrain, realtimeDelayMinutes: delayMin)
+                    snapshot = snapshot.restoringCachedRoute(trainLabel: calSnap.trainLabel, stops: calSnap.stops)
+                    if delayMin > 0 {
+                        snapshot = snapshot.applyingRealtimeDelay(delayMin)
+                    }
+                }
+            }
             if let trainNum = Self.extractTrainNumber(from: snapshot.trainLabel),
                let rt = await realtimeFeed.fetchDelay(forTrainNumber: trainNum),
                rt.delayMinutes > 0 {
@@ -233,20 +278,30 @@ final class TrainTracker {
             checkArrivalAlert(for: snapshot)
         } catch {
             // Hybrid fallback: check Apple Calendar for an active train + live SNCF GTFS-RT delay
-            let (access, activeTrain) = await calendarReader.findActiveTrainWithoutWiFi(lookahead: calendarLookahead)
+            let now = Date()
+            let (access, activeTrain) = await calendarReader.findActiveTrainWithoutWiFi(
+                now: now,
+                lookahead: calendarLookahead,
+                postArrivalGraceSeconds: 3 * 3600
+            )
             calendarAccess = access
             if let activeTrain {
-                if let seat = activeTrain.seatInfo {
-                    calendarSeat = seat
-                }
                 var delayMin = 0
                 if let num = activeTrain.trainNumber,
                    let rt = await realtimeFeed.fetchDelay(forTrainNumber: num) {
                     delayMin = rt.delayMinutes
                 }
-                let offlineSnap = TrainSnapshot.fromCalendar(activeTrain, realtimeDelayMinutes: delayMin)
-                state = .connected(offlineSnap)
-                checkArrivalAlert(for: offlineSnap)
+                let effectiveArrival = activeTrain.arrivalDate.addingTimeInterval(TimeInterval(max(45, delayMin + 15) * 60))
+                if effectiveArrival >= now {
+                    if let seat = activeTrain.seatInfo {
+                        calendarSeat = seat
+                    }
+                    let offlineSnap = TrainSnapshot.fromCalendar(activeTrain, realtimeDelayMinutes: delayMin, now: now)
+                    state = .connected(offlineSnap)
+                    checkArrivalAlert(for: offlineSnap)
+                } else {
+                    state = .offline(.noWifiAndNoCalendarEvent)
+                }
             } else {
                 let reason: OfflineReason = switch access {
                 case .unknown: .noWifiAndCalendarNotAuthorized

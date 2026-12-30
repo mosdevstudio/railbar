@@ -1338,9 +1338,6 @@ struct TrainSnapshot: Sendable, Equatable {
                     return false
                 }
                 let distToStation = GeoBearing.distanceKm(fromLat: lat, lon1: lon, toLat: sLat, lon2: sLon)
-                if proj.legIndex == 0 {
-                    return distToStation <= 0.8 && (stops[0].effectiveDate.map { $0 > now } ?? (liveSpeed <= 10))
-                }
                 return distToStation <= 0.8 && liveSpeed <= 10
             }()
 
@@ -1548,5 +1545,129 @@ struct TrainSnapshot: Sendable, Equatable {
             isLiveTelemetry: isLiveTelemetry,
             updatedAt: updatedAt
         )
+    }
+
+    /// Rebuilds a live GPS snapshot using cached route stops when the onboard SNCF router
+    /// wipes `/train/details` after the scheduled arrival time during severe delays.
+    func restoringCachedRoute(trainLabel cachedLabel: String, stops cachedStops: [TrainStop]) -> TrainSnapshot {
+        guard stops.isEmpty, !cachedStops.isEmpty else { return self }
+        let gps = TrainGPSResponse(
+            success: true,
+            fix: 3,
+            timestamp: FlexibleDouble(updatedAt.timeIntervalSince1970),
+            latitude: latitude.map(FlexibleDouble.init),
+            longitude: longitude.map(FlexibleDouble.init),
+            altitude: altitudeMeters.map { FlexibleDouble(Double($0)) },
+            speed: FlexibleDouble(Double(speedKmh) / 3.6),
+            heading: heading.map(FlexibleDouble.init)
+        )
+        let parts = cachedLabel.split(separator: " ")
+        let num = parts.last.map(String.init).flatMap { $0.allSatisfy(\.isNumber) ? $0 : nil }
+        let carrier = num != nil ? parts.dropLast().joined(separator: " ") : cachedLabel
+        let details = TrainDetailsResponse(number: num, carrier: carrier.isEmpty ? nil : carrier, stops: cachedStops)
+        let conn = ConnectionStatusResponse(
+            active: wifiActive,
+            grant: wifiActive,
+            travelClass: connectionClass,
+            statusCode: nil,
+            statusDescription: nil,
+            grantedBandwidth: nil,
+            remainingData: nil,
+            consumedData: nil
+        )
+        let stats = ConnectionStatisticsResponse(quality: wifiQuality, devices: connectedDevices)
+        return TrainSnapshot.build(
+            gps: gps,
+            details: details,
+            connection: conn,
+            statistics: stats,
+            portalKind: portalKind,
+            now: updatedAt
+        )
+    }
+}
+
+// MARK: - Persistent Route Cache (survives router wipes & app restarts during severe delays)
+
+struct CachedRoute: Codable, Sendable, Equatable {
+    struct CachedStop: Codable, Sendable, Equatable {
+        let code: String
+        let label: String
+        let theoricDate: Date?
+        let realDate: Date?
+        let isDelayed: Bool
+        let delayMinutes: Int
+        let latitude: Double?
+        let longitude: Double?
+        let dwellMinutes: Int?
+
+        init(from stop: TrainStop) {
+            self.code = stop.code
+            self.label = stop.label
+            self.theoricDate = stop.theoricDate
+            self.realDate = stop.realDate
+            self.isDelayed = stop.isDelayed
+            self.delayMinutes = stop.delayMinutes
+            self.latitude = stop.latitude
+            self.longitude = stop.longitude
+            self.dwellMinutes = stop.dwellMinutes
+        }
+
+        func toTrainStop() -> TrainStop {
+            TrainStop(
+                code: code,
+                label: label,
+                theoricDate: theoricDate,
+                realDate: realDate,
+                isDelayed: isDelayed,
+                delayMinutes: delayMinutes,
+                latitude: latitude,
+                longitude: longitude,
+                dwellMinutes: dwellMinutes
+            )
+        }
+    }
+
+    let portalKindRaw: String
+    let trainLabel: String
+    let savedAt: Date
+    let stops: [CachedStop]
+
+    static let defaultsKey = "railbar.cachedRoute.v1"
+    static let maxAgeSeconds: TimeInterval = 6 * 3600
+
+    static func save(
+        portalKind: SNCFPortalKind,
+        trainLabel: String,
+        stops: [TrainStop],
+        now: Date = Date(),
+        defaults: UserDefaults = .standard
+    ) {
+        guard !stops.isEmpty else { return }
+        let payload = CachedRoute(
+            portalKindRaw: portalKind.rawValue,
+            trainLabel: trainLabel,
+            savedAt: now,
+            stops: stops.map(CachedStop.init(from:))
+        )
+        if let data = try? JSONEncoder().encode(payload) {
+            defaults.set(data, forKey: defaultsKey)
+        }
+    }
+
+    static func load(
+        for portalKind: SNCFPortalKind,
+        now: Date = Date(),
+        defaults: UserDefaults = .standard
+    ) -> (trainLabel: String, stops: [TrainStop])? {
+        guard let data = defaults.data(forKey: defaultsKey),
+              let cached = try? JSONDecoder().decode(CachedRoute.self, from: data),
+              cached.portalKindRaw == portalKind.rawValue,
+              !cached.stops.isEmpty,
+              now.timeIntervalSince(cached.savedAt) >= 0,
+              now.timeIntervalSince(cached.savedAt) <= maxAgeSeconds else {
+            return nil
+        }
+        return (cached.trainLabel, cached.stops.map { $0.toTrainStop() })
     }
 }

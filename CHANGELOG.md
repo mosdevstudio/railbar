@@ -2,6 +2,16 @@
 
 All notable changes to Railbar are documented in this file.
 
+## [1.6.2] - 2026-12-28
+
+### Fixed
+- Kept trains visible during severe delays past scheduled arrival (persisting route stops across onboard router resets and extending the Calendar delay grace window).
+
+## [1.6.1] - 2026-12-28
+
+### Fixed
+- Fixed active station highlight while stopped at the platform so the next stop is only highlighted after departure.
+
 ## [1.6.1] - 2026-12-28
 
 ### Fixed

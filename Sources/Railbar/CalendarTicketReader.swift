@@ -311,9 +311,9 @@ enum CalendarLookahead: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    func includes(startDate: Date, endDate: Date, now: Date) -> Bool {
-        // Keep showing up to 45 min after scheduled arrival (covers delays)
-        guard endDate.addingTimeInterval(45 * 60) >= now else { return false }
+    func includes(startDate: Date, endDate: Date, now: Date, postArrivalGraceSeconds: TimeInterval = 45 * 60) -> Bool {
+        // Keep showing after scheduled arrival to cover delays (45 min default, extendable up to 3h when delayed)
+        guard endDate.addingTimeInterval(postArrivalGraceSeconds) >= now else { return false }
         switch self {
         case .min30:
             return startDate.addingTimeInterval(-30 * 60) <= now
@@ -426,19 +426,25 @@ final class CalendarTicketReader {
     /// Finds a train journey currently in progress or upcoming within the user's chosen lookahead window.
     func findActiveTrainWithoutWiFi(
         now: Date = Date(),
-        lookahead: CalendarLookahead = .min30
+        lookahead: CalendarLookahead = .min30,
+        postArrivalGraceSeconds: TimeInterval = 3 * 3600
     ) async -> (CalendarAccessState, ActiveCalendarTrain?) {
         guard accessState == .authorized else {
             return (accessState, nil)
         }
 
-        let start = now.addingTimeInterval(-6 * 3600)
+        let start = now.addingTimeInterval(-8 * 3600)
         let end = now.addingTimeInterval(lookahead.searchHorizonSeconds)
         let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
         let events = store.events(matching: predicate)
 
         let activeWindow = events.filter { event in
-            lookahead.includes(startDate: event.startDate, endDate: event.endDate, now: now)
+            lookahead.includes(
+                startDate: event.startDate,
+                endDate: event.endDate,
+                now: now,
+                postArrivalGraceSeconds: postArrivalGraceSeconds
+            )
         }
 
         // Prefer an ongoing train over a later same-day train

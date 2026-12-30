@@ -343,6 +343,17 @@ private struct ConnectedContent: View {
                 .transition(.opacity)
             }
             .frame(height: 184, alignment: .top)
+            .mask(
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(
+                        colors: [.black, .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 14)
+                }
+            )
             .animation(.easeOut(duration: 0.16), value: detailTab)
         }
         .padding(16)
